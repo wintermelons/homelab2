@@ -1,0 +1,15 @@
+# Secrets & generated runtime files (never commit plaintext)
+.env
+.env.*
+*.key
+*.pem
+*keys.txt
+*.decrypted.*
+
+# Stateful databases & local clutter
+*.db
+*.sqlite
+*.sqlite3
+.DS_Store
+__pycache__/
+*.pyc
