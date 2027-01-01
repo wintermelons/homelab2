@@ -1,0 +1,79 @@
+---
+# For configuration options and examples, please see:
+# https://gethomepage.dev/configs/services
+
+- Config:
+    - Nginx:
+        icon: nginx-proxy-manager.png
+        href: "http://{{HOMEPAGE_VAR_BORON_IP}}:81/"
+        description: Nginx Proxy Manager
+        siteMonitor: "http://{{HOMEPAGE_VAR_BORON_IP}}:81/"
+
+- Monitoring:
+    - Grafana:
+        icon: grafana.png
+        href: "http://{{HOMEPAGE_VAR_BORON_IP}}:3001/"
+        description: Dashboards & Logs (LAN / Tailscale)
+        siteMonitor: "http://{{HOMEPAGE_VAR_BORON_IP}}:3001/api/health"
+        widget:
+          type: prometheusmetric
+          url: "http://{{HOMEPAGE_VAR_BORON_IP}}:9090"
+          refreshInterval: 30000
+          metrics:
+            - label: Hosts Up
+              query: count(up{job="node"} == 1) + scalar(count(probe_success{job="blackbox-icmp",host="caffeine"} == 1) or vector(0))
+              format:
+                type: number
+                suffix: "/5"
+            - label: Active Alerts
+              query: count(ALERTS{alertstate="firing",alertname!="Watchdog"}) or vector(0)
+              format:
+                type: number
+            - label: Reboots
+              query: sum(node_reboot_required) or vector(0)
+              format:
+                type: number
+    - Alertmanager:
+        icon: alertmanager.png
+        href: "http://{{HOMEPAGE_VAR_BORON_IP}}:9093/"
+        description: Alerts & Silences (LAN / Tailscale)
+        siteMonitor: "http://{{HOMEPAGE_VAR_BORON_IP}}:9093/-/healthy"
+
+- Media:
+    - Jellyfin:
+        icon: jellyfin.png
+        href: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:8096/"
+        description: Jellyfin server
+        siteMonitor: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:8096/health"
+
+- Downloads (Arr):
+    - Radarr:
+        icon: sh-radarr
+        href: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:7878"
+        siteMonitor: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:7878/ping"
+    - Bazarr:
+        icon: sh-bazarr
+        href: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:6767"
+        siteMonitor: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:6767/"
+    - Sonarr:
+        icon: sh-sonarr
+        href: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:8989"
+        siteMonitor: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:8989/ping"
+    - nzbget:
+        icon: sh-nzbget
+        href: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:6789"
+        siteMonitor: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:6789/"
+    - Prowlarr:
+        icon: sh-prowlarr
+        href: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:9696"
+        siteMonitor: "http://{{HOMEPAGE_VAR_CHLORINE_IP}}:9696/ping"
+
+- Games:
+    - Valheim:
+        icon: valheim.png
+        description: "valheim.{{HOMEPAGE_VAR_DOMAIN}}:2456"
+        widget:
+          type: gamedig
+          serverType: valheim
+          url: "udp://{{HOMEPAGE_VAR_FLUORINE_IP}}:2457"
+          fields: ["status", "currentPlayers", "ping"]
