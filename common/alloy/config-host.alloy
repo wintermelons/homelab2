@@ -1,0 +1,70 @@
+loki.write "boron" {
+  endpoint {
+    url = sys.env("LOKI_URL")
+  }
+}
+
+loki.process "redact_secrets" {
+  // Redact passwords in URL userinfo (e.g., rtsp://user:pass@host, http://user:pass@host).
+  stage.replace {
+    expression = `(?:[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"'<>]+:)([^/\s@"'<>]+)@`
+    replace    = "[REDACTED]"
+  }
+
+  // Redact password and API key query/kv parameters (e.g., HTTP-FLV &password=...).
+  // Scopes case-insensitivity away from `pwd` so POSIX `PWD=/...` in sudo logs is preserved.
+  stage.replace {
+    expression = `(?:^|[?&,\s"'(])(?:(?i:password|passwd|api_key|apikey)|pwd)=["']?([^&\s"'<>),;#]+)`
+    replace    = "[REDACTED]"
+  }
+
+  // Redact Discord webhook IDs and tokens.
+  stage.replace {
+    expression = `(?i)(?:https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/)([^\s"'<>]+)`
+    replace    = "[REDACTED]"
+  }
+
+  // Redact Healthchecks.io ping URLs.
+  stage.replace {
+    expression = `(?i)(?:https?://(?:hc-ping\.com/|ping\.healthchecks\.io/|healthchecks\.io/ping/))([^\s"'<>]+)`
+    replace    = "[REDACTED]"
+  }
+
+  forward_to = [loki.write.boron.receiver]
+}
+
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    target_label = "source"
+    replacement  = "systemd"
+  }
+  rule {
+    source_labels = ["__journal__transport"]
+    regex         = "kernel"
+    target_label  = "source"
+    replacement   = "kernel"
+  }
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    target_label  = "syslog_identifier"
+  }
+}
+
+loki.source.journal "systemd" {
+  max_age       = "12h"
+  relabel_rules = loki.relabel.journal.rules
+  labels        = {
+    host = sys.env("HOSTNAME"),
+  }
+  forward_to = [loki.process.redact_secrets.receiver]
+}
