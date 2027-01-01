@@ -1,0 +1,19 @@
+services:
+  cloudflare-ddns:
+    container_name: cloudflare-ddns
+    image: favonia/cloudflare-ddns:1.18.0
+    extends:
+      file: ../common.yml
+      service: common
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    environment:
+      - IP6_PROVIDER=none
+      - TTL=300
+      - PROXIED=false
