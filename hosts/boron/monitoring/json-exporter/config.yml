@@ -1,0 +1,15 @@
+modules:
+  valheim:
+    metrics:
+      - name: valheim_player_count
+        type: value
+        help: Current active players on the Valheim server
+        path: '{ .player_count }'
+      - name: valheim_server_info
+        type: value
+        help: Valheim server metadata and error state (1 when status.json responds)
+        path: '1'
+        labels:
+          server_name: '{ .server_name }'
+          error: '{ .error }'
+          password_protected: '{ .password_protected }'

@@ -1,0 +1,222 @@
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+  external_labels:
+    environment: homelab
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # --- Central Monitoring Stack Self-Scrape (boron) ---
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          host: boron
+          service: prometheus
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+        labels:
+          host: boron
+          service: alertmanager
+
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+        labels:
+          host: boron
+          service: loki
+
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
+        labels:
+          host: boron
+          service: grafana
+
+  # --- Host-Level Exporters (Native systemd node_exporter) ---
+  - job_name: node
+    static_configs:
+      - targets: ["boron:9100"]
+        labels:
+          host: boron
+          role: edge-monitoring
+      - targets: ["chlorine:9100"]
+        labels:
+          host: chlorine
+          role: media-downloads
+      - targets: ["fluorine:9100"]
+        labels:
+          host: fluorine
+          role: gaming
+      - targets: ["titanium:9100"]
+        labels:
+          host: titanium
+          role: storage-general
+      # Uncomment once caffeine native agents are installed (interactive sudo):
+      # - targets: ["caffeine:9100"]
+      #   labels:
+      #     host: caffeine
+      #     role: nvr
+
+  # --- Container Metrics (cAdvisor on Docker hosts) ---
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["boron:9200"]
+        labels:
+          host: boron
+      - targets: ["chlorine:9200"]
+        labels:
+          host: chlorine
+      - targets: ["fluorine:9200"]
+        labels:
+          host: fluorine
+      # Uncomment once caffeine cAdvisor is deployed:
+      # - targets: ["caffeine:9200"]
+      #   labels:
+      #     host: caffeine
+
+  # --- Blackbox ICMP Reachability Probes ---
+  - job_name: blackbox-icmp
+    metrics_path: /probe
+    params:
+      module: [icmp]
+    static_configs:
+      - targets: ["router"]
+        labels:
+          host: router
+          service: gateway
+      - targets: ["caffeine"]
+        labels:
+          host: caffeine
+          service: caffeine-host
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # --- Blackbox HTTP / HTTPS / TLS Probes ---
+  - job_name: blackbox-http
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["http://boron:3000/"]
+        labels:
+          host: boron
+          service: homepage
+          ingress: lan
+      - targets: ["http://caffeine:8971/"]
+        labels:
+          host: caffeine
+          service: frigate
+          ingress: lan
+    file_sd_configs:
+      - files:
+          - /etc/prometheus-sd/public-https.yml
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # --- Valheim Status JSON (fluorine:8080/status.json via json-exporter) ---
+  - job_name: valheim-status
+    metrics_path: /probe
+    params:
+      module: [valheim]
+    static_configs:
+      - targets: ["http://fluorine:8080/status.json"]
+        labels:
+          host: fluorine
+          service: valheim
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: json-exporter:7979
+
+  # --- Download Stack App Exporters (chlorine) ---
+  - job_name: exportarr-radarr
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["chlorine:9707"]
+        labels:
+          host: chlorine
+          service: radarr
+
+  - job_name: exportarr-sonarr
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["chlorine:9708"]
+        labels:
+          host: chlorine
+          service: sonarr
+
+  - job_name: exportarr-prowlarr
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["chlorine:9709"]
+        labels:
+          host: chlorine
+          service: prowlarr
+
+  - job_name: exportarr-bazarr
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["chlorine:9710"]
+        labels:
+          host: chlorine
+          service: bazarr
+
+  - job_name: nzbget
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["chlorine:9452"]
+        labels:
+          host: chlorine
+          service: nzbget
+
+  # --- Jellyfin Metrics ---
+  - job_name: jellyfin-native
+    metrics_path: /metrics
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["chlorine:8096"]
+        labels:
+          host: chlorine
+          service: jellyfin
+
+  - job_name: jellyfin-exporter
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["chlorine:9594"]
+        labels:
+          host: chlorine
+          service: jellyfin
+
+  # --- Frigate NVR Metrics (Uncomment once Frigate :5000 is exposed on LAN on caffeine) ---
+  # - job_name: frigate
+  #   metrics_path: /api/metrics
+  #   scrape_interval: 30s
+  #   static_configs:
+  #     - targets: ["caffeine:5000"]
+  #       labels:
+  #         host: caffeine
+  #         service: frigate

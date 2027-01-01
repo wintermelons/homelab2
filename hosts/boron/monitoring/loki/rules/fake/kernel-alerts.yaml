@@ -1,0 +1,39 @@
+groups:
+  - name: homelab-kernel-critical
+    interval: 1m
+    rules:
+      - alert: KernelI915GpuHang
+        expr: |
+          sum by (host) (
+            count_over_time({source="kernel"} |~ "(?i)(i915.*(forcewake|GPU HANG|resetting chip|timed out))" [5m])
+          ) > 0
+        labels:
+          severity: critical
+          alertgroup: kernel
+        annotations:
+          summary: "Intel GPU hang detected on {{ $labels.host }}"
+          description: "Kernel logs on {{ $labels.host }} showed an Intel i915 GPU forcewake timeout or hang in the last 5 minutes. Watch for freezes or Frigate hardware-accel errors."
+
+      - alert: CaffeineUsbDisconnect
+        expr: |
+          sum by (host) (
+            count_over_time({host="caffeine", source="kernel"} |~ "(?i)(USB disconnect|uas_eh_abort_handler|reset SuperSpeed|I/O error.*dev sd)" [5m])
+          ) > 0
+        labels:
+          severity: critical
+          alertgroup: nvr
+        annotations:
+          summary: "NVR USB drive disconnected on caffeine"
+          description: "Kernel logs on caffeine reported a USB disconnect or I/O error in the last 5 minutes. Check the 12 TB WD Purple Pro enclosure and Frigate recordings."
+
+      - alert: BoronAtaLinkReset
+        expr: |
+          sum by (host) (
+            count_over_time({host="boron", source="kernel"} |~ "(?i)(ata[0-9]+.*(COMRESET|hard resetting link|exception Emask|failed command))" [5m])
+          ) > 0
+        labels:
+          severity: critical
+          alertgroup: kernel
+        annotations:
+          summary: "SSD link reset detected on boron"
+          description: "Kernel logs on boron reported a SATA link reset (COMRESET) — this is the Ubuntu 26.04 SATA power-management watch item. Consider setting ahci.mobile_lpm_policy=1 or libata.force=nolpm."

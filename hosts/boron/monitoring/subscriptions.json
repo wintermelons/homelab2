@@ -1,0 +1,24 @@
+{
+  "subscriptions": [
+    {
+      "provider": "NewsGroupDirect",
+      "category": "usenet",
+      "expiry": "2027-12-04"
+    },
+    {
+      "provider": "Frugal",
+      "category": "usenet",
+      "expiry": "2027-12-05"
+    },
+    {
+      "provider": "NewsHosting",
+      "category": "usenet",
+      "expiry": "2028-06-22"
+    },
+    {
+      "provider": "DrunkenSlug",
+      "category": "indexer",
+      "expiry": "2028-06-22"
+    }
+  ]
+}

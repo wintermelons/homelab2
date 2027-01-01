@@ -1,0 +1,234 @@
+groups:
+  - name: homelab-watchdog
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "Homelab alerting pipeline heartbeat"
+          description: "Always-firing alert used to verify Prometheus -> Alertmanager -> Healthchecks.io dead-man's switch."
+
+  - name: homelab-availability
+    rules:
+      - alert: HostDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          alertgroup: host
+        annotations:
+          summary: "{{ $labels.host }} is offline"
+          description: "boron hasn't been able to reach {{ $labels.host }} ({{ $labels.instance }}) for over 2 minutes. The machine may have crashed, lost power, or dropped off the LAN."
+
+      - alert: HostDown
+        expr: probe_success{job="blackbox-icmp",host="caffeine"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          alertgroup: host
+        annotations:
+          summary: "caffeine (NVR) is offline"
+          description: "boron hasn't been able to ping {{ $labels.host }} for over 2 minutes. Cameras and Frigate recordings may be down — check power or whether it froze."
+
+      - alert: GatewayUnreachable
+        expr: probe_success{job="blackbox-icmp",host="router"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          alertgroup: network
+        annotations:
+          summary: "Home router unreachable ({{ $labels.host }})"
+          description: "boron hasn't been able to reach your TP-Link router for over 2 minutes. LAN hosts may still be up, but internet and remote access are down (or the router rebooted unexpectedly)."
+
+      - alert: PublicIngressDown
+        expr: probe_success{job="blackbox-http",ingress="public"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          alertgroup: ingress
+        annotations:
+          summary: "Public site unreachable: {{ $labels.service }}"
+          description: "{{ $labels.instance }} has failed HTTPS checks for over 2 minutes. Check Nginx Proxy Manager on boron, Cloudflare DNS, or the upstream {{ $labels.service }} service on {{ $labels.host }}."
+
+      - alert: FrigateUIDown
+        expr: probe_success{job="blackbox-http",service="frigate"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          alertgroup: nvr
+        annotations:
+          summary: "Frigate NVR web UI is down"
+          description: "Frigate on caffeine ({{ $labels.instance }}) hasn't responded to HTTP checks for over 2 minutes, though the host itself is still reachable. Check the frigate container on caffeine."
+
+      - alert: TLSCertExpiringSoon
+        expr: (probe_ssl_earliest_cert_expiry{job="blackbox-http"} - time()) / 86400 < 14
+        for: 1h
+        labels:
+          severity: warning
+          alertgroup: tls
+        annotations:
+          summary: "SSL certificate expiring soon ({{ $value | printf \"%.0f\" }}d left)"
+          description: "The Let's Encrypt certificate for {{ $labels.instance }} expires in {{ $value | printf \"%.1f\" }} days. Auto-renewal may have failed — check Nginx Proxy Manager on boron."
+
+  - name: homelab-storage-and-hardware
+    rules:
+      - alert: DiskCriticallyFull
+        expr: |
+          (
+            (1 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"})) > 0.95
+          )
+          or
+          (
+            predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"}[6h], 12 * 3600) < 0
+            and
+            (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"}) < 0.25
+          )
+        for: 5m
+        labels:
+          severity: critical
+          alertgroup: disk
+        annotations:
+          summary: "Disk critically full on {{ $labels.host }} ({{ $labels.mountpoint }})"
+          description: "{{ $labels.mountpoint }} on {{ $labels.host }} is over 95% full or on track to fill completely within 12 hours. Free up space soon before services start failing."
+
+      - alert: DiskFillingUp
+        expr: |
+          (
+            (1 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"})) > 0.85
+          )
+          or
+          (
+            predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"}[6h], 72 * 3600) < 0
+            and
+            (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|fuse.*",mountpoint!~"/boot/efi|/snap.*"}) < 0.35
+          )
+        for: 15m
+        labels:
+          severity: warning
+          alertgroup: disk
+        annotations:
+          summary: "Disk filling up on {{ $labels.host }} ({{ $labels.mountpoint }})"
+          description: "{{ $labels.mountpoint }} on {{ $labels.host }} is over 85% full or predicted to run out within 3 days. Worth cleaning up or checking what's growing."
+
+      - alert: SmartDriveFailing
+        expr: |
+          smartmon_device_smart_healthy == 0
+          or increase(smartmon_reallocated_sectors[24h]) > 0
+          or increase(smartmon_pending_sectors[24h]) > 0
+          or increase(smartmon_offline_uncorrectable[24h]) > 0
+          or smartmon_nvme_critical_warning > 0
+          or increase(smartmon_nvme_media_errors[24h]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          alertgroup: smart
+        annotations:
+          summary: "Drive health failure on {{ $labels.host }} ({{ $labels.device }})"
+          description: "SMART reported a health failure or new bad sectors on {{ $labels.device }} ({{ $labels.model }}) on {{ $labels.host }}. Back up important data on this drive and plan a replacement."
+
+      - alert: SmartDriveHighTemp
+        expr: smartmon_temperature_celsius > 60
+        for: 15m
+        labels:
+          severity: warning
+          alertgroup: thermals
+        annotations:
+          summary: "Hot drive on {{ $labels.host }} ({{ $labels.device }} at {{ $value | printf \"%.0f\" }}°C)"
+          description: "{{ $labels.device }} ({{ $labels.model }}) on {{ $labels.host }} has been above 60°C for 15 minutes. Check airflow or heavy disk activity."
+
+      - alert: SustainedHighCpuTemp
+        expr: max by (host) (node_hwmon_temp_celsius{chip!~"iwlwifi.*"}) > 75
+        for: 15m
+        labels:
+          severity: warning
+          alertgroup: thermals
+        annotations:
+          summary: "{{ $labels.host }} running hot ({{ $value | printf \"%.1f\" }}°C)"
+          description: "Hardware temperatures on {{ $labels.host }} have stayed above 75°C for 15 minutes. Check for runaway processes or ventilation."
+
+      - alert: SustainedHighCPU
+        expr: (1 - avg by (host) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) * 100 > 90
+        for: 15m
+        labels:
+          severity: warning
+          alertgroup: compute
+        annotations:
+          summary: "High CPU usage on {{ $labels.host }} ({{ $value | printf \"%.0f\" }}%)"
+          description: "CPU usage on {{ $labels.host }} has stayed above 90% for 15 minutes. Check what's transcoding, downloading, or stuck."
+
+      - alert: SustainedHighMemory
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 90
+        for: 15m
+        labels:
+          severity: warning
+          alertgroup: compute
+        annotations:
+          summary: "High memory usage on {{ $labels.host }} ({{ $value | printf \"%.0f\" }}%)"
+          description: "RAM usage on {{ $labels.host }} has stayed above 90% for 15 minutes. Watch for memory leaks or OOM kills."
+
+      - alert: HostRebootRequired
+        expr: (node_reboot_required_age_seconds / 86400) > 7 and node_reboot_required == 1
+        for: 1h
+        labels:
+          severity: warning
+          alertgroup: maintenance
+        annotations:
+          summary: "{{ $labels.host }} needs a reboot"
+          description: "Background security/kernel updates on {{ $labels.host }} have been waiting for a reboot for {{ $value | printf \"%.1f\" }} days. Low urgency — reboot during your next maintenance window."
+
+  - name: homelab-applications
+    rules:
+      - alert: FrigateCameraFrozen
+        expr: frigate_camera_fps == 0 and on(host) up{job="frigate"} == 1
+        for: 5m
+        labels:
+          severity: critical
+          alertgroup: nvr
+        annotations:
+          summary: "Camera frozen in Frigate: {{ $labels.camera_name }}"
+          description: "{{ $labels.camera_name }} has reported 0 FPS for 5 minutes while Frigate is still running. Check the camera's PoE link or RTSP stream."
+
+      - alert: ValheimServerDown
+        expr: up{job="valheim-status"} == 0 or valheim_server_info{error!="",error!="null",error!="<nil>"} == 1
+        for: 5m
+        labels:
+          severity: critical
+          alertgroup: gaming
+        annotations:
+          summary: "Valheim server is down"
+          description: "The Valheim server on fluorine has been unresponsive or reporting an error for over 5 minutes. Check the valheim container logs on fluorine."
+
+      - alert: ValheimBackupStale
+        expr: (valheim_backup_age_seconds / 3600) > 8
+        for: 15m
+        labels:
+          severity: warning
+          alertgroup: backup
+        annotations:
+          summary: "Valheim world backup is overdue ({{ $value | printf \"%.1f\" }}h old)"
+          description: "No new Valheim world backup has been saved on fluorine for {{ $value | printf \"%.1f\" }} hours (expected every 6 hours). Check disk space or the valheim container."
+
+      - alert: ArrHealthWarning
+        expr: |
+          sum by (host, service) (radarr_system_health_issues{source!="AllowedHostsCheck"}) > 0
+          or sum by (host, service) (sonarr_system_health_issues{source!="AllowedHostsCheck"}) > 0
+          or sum by (host, service) (prowlarr_system_health_issues{source!="AllowedHostsCheck"}) > 0
+          or sum by (host, service) (bazarr_system_health_issues{issue!="Host name checking disabled"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+          alertgroup: arr
+        annotations:
+          summary: "{{ $labels.service }} reported a health warning"
+          description: "{{ $labels.service }} on {{ $labels.host }} has {{ $value | printf \"%.0f\" }} active health warning(s) for over 15 minutes (often an indexer or download client hiccup). Open its System -> Status page to see details."
+
+      - alert: SubscriptionExpiringSoon
+        expr: homelab_subscription_days_remaining < 30
+        for: 1h
+        labels:
+          severity: warning
+          alertgroup: maintenance
+        annotations:
+          summary: "{{ $labels.provider }} expires in {{ $value | printf \"%.0f\" }} days"
+          description: "Your {{ $labels.category }} subscription for {{ $labels.provider }} has {{ $value | printf \"%.0f\" }} days left. Check the Homelab credentials sheet if you want to renew."
