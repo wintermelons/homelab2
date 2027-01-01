@@ -1,0 +1,6 @@
+[Unit]
+Description=Collect custom Prometheus node_exporter textfile metrics (SMART, reboot, backups, subscriptions)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/bin/collect-node-textfiles.py

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run custom Prometheus node_exporter textfile collector every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Unit=node-textfile-collector.service
+
+[Install]
+WantedBy=timers.target
