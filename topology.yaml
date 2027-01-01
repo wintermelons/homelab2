@@ -1,0 +1,769 @@
+# Homelab Public Topology & Container Inventory
+# Last updated: 2026-12-31
+# Public declarative fleet inventory. All private IPs, domains, tailnet names,
+# MAC addresses, and credentials live in secrets.sops.yaml and are
+# referenced here via secret_ref / *_ref pointers.
+
+network:
+  lan_subnet:
+    secret_ref: network.lan_subnet
+  gateway_ip:
+    secret_ref: network.gateway_ip
+  domain:
+    secret_ref: network.domain
+  tailnet:
+    domain:
+      secret_ref: network.tailnet_domain
+    subnet_router: boron
+    advertised_routes:
+      - secret_ref: network.lan_subnet
+
+tooling:
+  control_plane_host: boron
+  repo_path: ~/homelab
+  age:
+    version: "1.2.1"
+    source: ubuntu_apt
+    apt_package: "age=1.2.1-1build1"
+    binaries:
+      - /usr/bin/age
+      - /usr/bin/age-keygen
+    private_key_path: ~/.config/sops/age/keys.txt
+    private_key_mode: "0600"
+    notes: >
+      Single age private key lives strictly outside the repository (plus verified
+      password-manager / offline recovery backup). Public age1... recipient is
+      committed in .sops.yaml.
+  sops:
+    version: "v3.13.3"
+    source: github_releases
+    repo: getsops/sops
+    install_path: /usr/local/bin/sops
+    notes: >
+      Not packaged in Ubuntu 26.04 APT; verify release checksum/Sigstore bundle at install
+      time. Pass --disable-version-check or set SOPS_DISABLE_VERSION_CHECK=true when
+      invoking sops --version in scripts/tests.
+  gitleaks:
+    version: "v8.30.1"
+    source: github_releases
+    repo: gitleaks/gitleaks
+    install_path: /usr/local/bin/gitleaks
+    apt_warning: >
+      Do NOT install Ubuntu APT's stale gitleaks 8.16.0-1build2 (lacks 'gitleaks git'
+      and '--platform' flags required by .githooks).
+    hook_commands:
+      pre_commit: "gitleaks git --pre-commit --staged --redact --no-banner"
+      pre_push: "gitleaks git --log-opts='<remote>..<local>' --redact --no-banner --platform github"
+      full_repo: "gitleaks git --redact --no-banner"
+      working_tree: "gitleaks dir --redact --no-banner"
+
+router:
+  ip:
+    secret_ref: network.gateway_ip
+  model: TP-Link Archer AX55 v1
+  firmware: AX55v1_1.11.0_2025-08-18T06:48:47.829Z
+  web_ui: "http://<network.gateway_ip>/webpages/index.html"
+  auth:
+    mode: local_password # Username is not required on TP-Link AX55 (internally hashed with "admin")
+    username: "" # Router ignores username; legacy note: cusadmin
+    password:
+      secret_ref: router.admin_password
+    api_notes: >
+      LuCI JSON API at /cgi-bin/luci/;stok=<token>/...
+      Router advertises certification "SG CLS L1 STAGE2", which enables:
+      (1) SHA-256 login hash: sha256("admin" + password),
+      (2) RSA-PKCS1v1.5 encryption of password field using /login?form=keys,
+      (3) AES-128-CBC (16-digit ASCII key & IV) payload encryption + RSA-OAEP-SHA1
+      53-byte chunked signature on /login?form=login using /login?form=auth,
+      (4) HMAC-SHA256 chunked signature with SHA-256 replace-hash on subsequent calls.
+      Key endpoints: /admin/nat?form=vs (port forwarding), /admin/dhcps?form=reservation (DHCP),
+      /admin/reboot?form=set (reboot schedule), /admin/system?form=reboot (manual reboot),
+      /admin/system?form=logout. Requires sysauth cookie from login.
+  reboot_schedule:
+    enabled: false
+    notes: "Disabled 2026-12-29 (was weekly Tues 04:00) so GatewayUnreachable alerts remain high-signal."
+  port_forwarding:
+    - name: homelab
+      protocol: TCP
+      external_port: 80
+      target_host: boron
+      internal_port: 80
+      enabled: true
+      notes: HTTP redirect + Let's Encrypt HTTP-01 webroot challenges to boron NPM
+    - name: homelab-ssl
+      protocol: TCP
+      external_port: 443
+      target_host: boron
+      internal_port: 443
+      enabled: true
+      notes: HTTPS ingress to boron NPM
+    - name: fluorine-ssh
+      protocol: TCP
+      external_port: 19007
+      target_host: fluorine
+      internal_port: 22
+      enabled: false
+    - name: valheim
+      protocol: UDP
+      external_port: "2456-2457"
+      target_host: fluorine
+      internal_port: "2456-2457"
+      enabled: true
+      notes: Valheim dedicated server game + Steam query traffic directly to fluorine
+  dhcp_reservations:
+    boron:
+      lan_ip:
+        secret_ref: hosts.boron.lan_ip
+      mac:
+        secret_ref: hosts.boron.mac
+    chlorine:
+      lan_ip:
+        secret_ref: hosts.chlorine.lan_ip
+      mac:
+        secret_ref: hosts.chlorine.mac
+    titanium:
+      lan_ip:
+        secret_ref: hosts.titanium.lan_ip
+      mac:
+        secret_ref: hosts.titanium.mac
+    caffeine:
+      lan_ip:
+        secret_ref: hosts.caffeine.lan_ip
+      mac:
+        secret_ref: hosts.caffeine.mac
+    fluorine:
+      lan_ip:
+        secret_ref: hosts.fluorine.lan_ip
+      mac:
+        secret_ref: hosts.fluorine.mac
+
+public_ingress:
+  ddns:
+    service: cloudflare-ddns
+    host: boron
+    domain:
+      secret_ref: network.domain
+    zone_id:
+      secret_ref: cloudflare.zone_id
+    api_token:
+      secret_ref: cloudflare.api_token
+    records:
+      - subdomain: homelab
+        type: A
+        proxied: false
+        ttl: 300
+      - subdomain: jellyfin
+        type: CNAME
+        target_subdomain: homelab
+      - subdomain: valheim
+        type: CNAME
+        target_subdomain: homelab
+        proxied: false
+        ttl: 300
+    notes: >
+      Updates only the DDNS A record (leaving jellyfin/valheim CNAMEs untouched).
+      Migrating from timothyjmiller/cloudflare-ddns:2.3.1 to pinned favonia/cloudflare-ddns
+      in Phase 2 with IP6_PROVIDER=none, TTL=300, PROXIED=false (token requires
+      Zone:Zone:Read + Zone:DNS:Edit).
+  reverse_proxy:
+    service: nginx-proxy-manager
+    host: boron
+    admin_url: "http://boron:81/"
+    ssl_challenge: "http-01 (webroot)"
+    default_site: 444
+    proxy_hosts:
+      - id: 1
+        subdomain: homelab
+        upstream: "http://boron:3000"
+        ssl_cert: npm-1
+        enabled: false
+        force_ssl: true
+        hsts: true
+        websockets: false
+        notes: >
+          Disabled 2026-12-31 (public exposure removed; Homepage served tailnet-only
+          via Tailscale Serve on boron and LAN boron:3000; NPM default-site=444).
+      - id: 2
+        subdomain: jellyfin
+        upstream: "http://chlorine:8096"
+        ssl_cert: npm-4
+        enabled: true
+        force_ssl: true
+        hsts: true
+        websockets: true
+  tailscale_serve:
+    tailnet_domain:
+      secret_ref: network.tailnet_domain
+    routes:
+      - host: boron
+        service: homepage
+        exposure: tailnet_only
+        scheme: https
+        upstream: "http://127.0.0.1:3000"
+        command: "tailscale serve --bg http://127.0.0.1:3000"
+      - host: caffeine
+        service: frigate
+        exposure: tailnet_only
+        scheme: https
+        upstream: "http://localhost:8971"
+        command: "tailscale serve --bg http://localhost:8971"
+
+ssh:
+  user: david
+  config_on_boron: ~/.ssh/config
+  keys_on_boron:
+    fleet:
+      path: ~/.ssh/id_ed25519
+      purpose: Fleet SSH authentication from boron to chlorine, fluorine, titanium, and caffeine
+    github_deploy:
+      path: ~/.ssh/id_ed25519_github_homelab2
+      purpose: Write-enabled GitHub Deploy Key scoped strictly to wintermelons/homelab2
+    github_signing:
+      path: ~/.ssh/id_ed25519_github_signing
+      purpose: SSH commit/tag signing key (no repository auth access)
+  config_aliases:
+    chlorine:
+      hostname:
+        secret_ref: hosts.chlorine.lan_ip
+      user: david
+      identity_file: ~/.ssh/id_ed25519
+      identities_only: true
+    fluorine:
+      hostname:
+        secret_ref: hosts.fluorine.lan_ip
+      user: david
+      identity_file: ~/.ssh/id_ed25519
+      identities_only: true
+    titanium:
+      hostname:
+        secret_ref: hosts.titanium.lan_ip
+      user: david
+      identity_file: ~/.ssh/id_ed25519
+      identities_only: true
+    caffeine:
+      hostname:
+        secret_ref: hosts.caffeine.lan_ip
+      user: david
+      identity_file: ~/.ssh/id_ed25519
+      identities_only: true
+    github-homelab2:
+      hostname: github.com
+      user: git
+      identity_file: ~/.ssh/id_ed25519_github_homelab2
+      identities_only: true
+      notes: >
+        Scoped SSH alias so default github.com does not use the homelab2 deploy key;
+        repo origin is git@github-homelab2:wintermelons/homelab2.git.
+  keepalive:
+    server_alive_interval: 60
+    server_alive_count_max: 3
+  sudo_matrix:
+    boron: passwordless
+    chlorine: passwordless
+    fluorine: passwordless
+    titanium: passwordless
+    caffeine: interactive_password_required
+
+monitoring:
+  host: boron
+  compose_dir: ~/monitoring
+  env_file: ~/monitoring/.env # mode 0600, generated outside repo by deploy.py
+  urls:
+    grafana: "http://boron:3001/"
+    prometheus: "http://boron:9090/"
+    alertmanager: "http://boron:9093/"
+    loki: "http://boron:3100/"
+  retention:
+    prometheus: "70GB / 1095d (3y)"
+    loki: "365d (~30GB budget, compactor enabled)"
+  grafana_auth:
+    username: admin
+    password:
+      secret_ref: monitoring.grafana_admin_password
+    anonymous_lan_viewer: true
+  alerting:
+    channels:
+      all_alerts: "#alerts (Discord ion bot — LIVE; critical + warning consolidated 2026-12-29)"
+      events_legacy: "#events (retired 2026-12-29; consolidated into #alerts; webhook revoked at Discord 2026-12-31)"
+      watchdog: "Healthchecks.io (4m heartbeat -> Discord OAuth #alerts — LIVE)"
+    webhooks:
+      discord_alerts:
+        secret_ref: monitoring.discord_alerts_webhook
+      healthchecks_watchdog_ping_url:
+        secret_ref: monitoring.healthchecks_watchdog_url
+    render_script:
+      path: ~/monitoring/alertmanager/render-alertmanager.py
+      status: retires_in_phase_2
+      notes: >
+        Retires in Phase 2 when Alertmanager switches to native webhook_url_file /
+        url_file mounted via Docker Compose secrets (uid=1000, gid=1000, mode=0400).
+  wan_exposure: none # LAN / Tailscale subnet route only
+
+hosts:
+  boron:
+    lan_ip:
+      secret_ref: hosts.boron.lan_ip
+    mac:
+      secret_ref: hosts.boron.mac
+    interface: enp1s0
+    os: Ubuntu 26.04.1 LTS
+    timezone: America/Los_Angeles
+    hardware: >
+      Beelink MINI S13 (AZW MINI S, BIOS MINIS13001 2024-11-04);
+      Intel N150 (4 E-cores / 4 threads, up to 3.6 GHz, Intel UHD Graphics 8086:46d4);
+      16 GB DDR4-3200 (14 GiB usable);
+      512 GB SATA SSD (466 GiB root LV);
+      Realtek RTL8111/8168 GbE + Intel CNVi Wi-Fi
+    role: Edge / Ingress / Dashboard / Orchestrator / Monitoring / Primary Tailscale Subnet Router
+    hardening:
+      sleep_targets: "masked (sleep, suspend, hibernate, hybrid-sleep)"
+      docker_logging: "/etc/docker/daemon.json (json-file, max-size=10m, max-file=3)"
+      smartmontools: "installed & active (/dev/sda)"
+    native_agents:
+      - "prometheus-node-exporter (9100/tcp; textfiles at /var/lib/node_exporter/textfile_collector)"
+      - "node-textfile-collector.timer (5m: SMART, reboot-required, Usenet/indexer subscriptions)"
+      - "alloy (systemd-journald, kernel, and Docker container logs -> Loki boron:3100)"
+    firewall: "ufw inactive (relying on router NAT for WAN isolation)"
+    tailscale:
+      enabled: true
+      ip:
+        secret_ref: hosts.boron.tailscale_ip
+      dns_label: boron
+      tailnet_domain:
+        secret_ref: network.tailnet_domain
+      serve:
+        - service: homepage
+          exposure: tailnet_only
+          upstream: "http://127.0.0.1:3000"
+      subnet_routes:
+        - secret_ref: network.lan_subnet
+      key_expiry: disabled
+      ip_forwarding_config: /etc/sysctl.d/99-tailscale.conf
+    docker:
+      common_compose: ~/common.yml
+      compose_version: "2.40.3"
+      containers:
+        - name: nginx
+          image: jc21/nginx-proxy-manager:2.17.1
+          compose_dir: ~/nginx
+          ports:
+            - "${BORON_IP}:80:80/tcp"
+            - "${BORON_IP}:443:443/tcp"
+            - "${BORON_IP}:81:81/tcp"
+          volumes:
+            - ~/nginx/data:/data
+            - ~/nginx/letsencrypt:/etc/letsencrypt
+          notes: "Bound explicitly to boron's LAN IP so boron's Tailscale IP :443 stays free for Tailscale Serve."
+        - name: homepage
+          image: ghcr.io/gethomepage/homepage:v2.11.0
+          compose_dir: ~/homepage
+          ports:
+            - "3000:3000/tcp"
+          volumes:
+            - ~/homepage/config:/app/config
+          notes: >
+            Static services configured in ~/homepage/config/services.yaml
+            (including Games -> Valheim gamedig widget querying udp://fluorine:2457,
+            Monitoring -> Grafana prometheusmetric widget & Alertmanager, and siteMonitor
+            status checks on services). LAN/Tailscale-only (Tailscale Serve HTTPS on boron
+            and http://boron:3000). No dockerproxy container is used on any host.
+        - name: cloudflare-ddns
+          image: timothyjmiller/cloudflare-ddns:2.3.1
+          compose_dir: ~/cloudflare-ddns
+          network_mode: host
+          volumes:
+            - ~/cloudflare-ddns/config.json:/config.json
+          notes: "Migrates to pinned favonia/cloudflare-ddns (.env-driven, non-host network) in Phase 2."
+        - name: prometheus
+          image: prom/prometheus:v3.17.0
+          compose_dir: ~/monitoring
+          ports:
+            - "9090:9090/tcp (LAN/Tailscale only)"
+        - name: alertmanager
+          image: prom/alertmanager:v0.35.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9093:9093/tcp (LAN/Tailscale only)"
+        - name: loki
+          image: grafana/loki:3.3.2
+          compose_dir: ~/monitoring
+          ports:
+            - "3100:3100/tcp (LAN/Tailscale only)"
+        - name: grafana
+          image: grafana/grafana:13.4.1
+          compose_dir: ~/monitoring
+          ports:
+            - "3001:3000/tcp (LAN/Tailscale only)"
+        - name: blackbox-exporter
+          image: prom/blackbox-exporter:v0.30.0
+          compose_dir: ~/monitoring
+          ports: [] # internal monitoring network
+        - name: json-exporter
+          image: prometheuscommunity/json-exporter:v0.8.0
+          compose_dir: ~/monitoring
+          ports: [] # internal monitoring network
+        - name: cadvisor
+          image: gcr.io/cadvisor/cadvisor:v0.52.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9200:8080/tcp (LAN/Tailscale only)"
+
+  chlorine:
+    lan_ip:
+      secret_ref: hosts.chlorine.lan_ip
+    mac:
+      secret_ref: hosts.chlorine.mac
+    interface: enp0s31f6
+    os: Ubuntu 24.04.5 LTS
+    timezone: America/Los_Angeles
+    role: Media & Storage (*arr stack + Jellyfin)
+    native_agents:
+      - "prometheus-node-exporter (9100/tcp; textfiles at /var/lib/node_exporter/textfile_collector)"
+      - "node-textfile-collector.timer (5m: SMART via smartmontools, reboot-required)"
+      - "alloy (systemd-journald, kernel, and Docker container logs -> Loki boron:3100)"
+    tailscale:
+      enabled: false
+      notes: "Removed from tailnet; reached via boron's LAN subnet route."
+    docker:
+      common_compose: ~/common.yml
+      compose_version: "v5.8.1"
+      containers:
+        - name: jellyfin
+          image: jellyfin/jellyfin:12.4
+          compose_dir: ~/jellyfin
+          network_mode: host
+          ports:
+            - "8096/tcp"
+          volumes:
+            - ~/jellyfin/config:/config
+            - ~/jellyfin/cache:/cache
+            - /hdd/media:/media
+            - /hdd/movies:/movies
+            - /hdd/shows:/shows
+          config_notes: >
+            EnableMetrics=true in ~/jellyfin/config/config/system.xml (scraped at :8096/metrics);
+            KnownProxies includes boron's LAN IP in ~/jellyfin/config/config/network.xml.
+          exporter_api_key:
+            secret_ref: media.jellyfin_exporter_api_key
+        - name: radarr
+          image: lscr.io/linuxserver/radarr:7.1.2
+          compose_dir: ~/arr
+          ports:
+            - "7878:7878/tcp"
+          api_key:
+            secret_ref: media.radarr_api_key
+          download_client: "nzbget (http://nzbget:6789, category Movies)"
+        - name: sonarr
+          image: lscr.io/linuxserver/sonarr:4.0.20
+          compose_dir: ~/arr
+          ports:
+            - "8989:8989/tcp"
+          api_key:
+            secret_ref: media.sonarr_api_key
+          download_client: "nzbget (http://nzbget:6789, category Series)"
+        - name: bazarr
+          image: lscr.io/linuxserver/bazarr:1.6.3
+          compose_dir: ~/arr
+          ports:
+            - "6767:6767/tcp"
+          api_key:
+            secret_ref: media.bazarr_api_key
+        - name: nzbget
+          image: lscr.io/linuxserver/nzbget:version-v26.3
+          compose_dir: ~/arr
+          ports:
+            - "6789:6789/tcp"
+          auth:
+            control_username:
+              secret_ref: media.nzbget_control_user
+            control_password:
+              secret_ref: media.nzbget_control_pass
+            restricted_username:
+              secret_ref: media.nzbget_restricted_user
+            restricted_password:
+              secret_ref: media.nzbget_restricted_pass
+          providers:
+            - id: 1
+              name: NewsGroupDirect
+              host: news.newsgroupdirect.com
+              port: 563
+              ssl: true
+              level: 1
+              connections: 50
+              plan_notes: "50 of 100 plan connections (shared account)"
+              expiry: "2027-12-04"
+            - id: 2
+              name: Frugal
+              host: newswest.frugalusenet.com
+              port: 563
+              ssl: true
+              level: 0
+              connections: 25
+              plan_notes: "25 of 50 plan connections (shared account)"
+              expiry: "2027-12-05"
+            - id: 3
+              name: NewsHosting
+              host: news.newshosting.com
+              port: 563
+              ssl: true
+              level: 1
+              connections: 50
+              plan_notes: "50 of 100 plan connections (shared account)"
+              expiry: "2028-06-22"
+        - name: prowlarr
+          image: lscr.io/linuxserver/prowlarr:3.2.1
+          compose_dir: ~/arr
+          ports:
+            - "9696:9696/tcp"
+          api_key:
+            secret_ref: media.prowlarr_api_key
+          indexers:
+            - name: altHUB
+              base_url: https://api.althub.co.za
+              expiry: lifetime
+            - name: DrunkenSlug
+              base_url: https://drunkenslug.com
+              expiry: "2028-06-22"
+          synced_apps:
+            - "Radarr (fullSync)"
+            - "Sonarr (fullSync)"
+        - name: recyclarr
+          image: ghcr.io/recyclarr/recyclarr:8.8.1
+          compose_dir: ~/arr
+          ports: []
+        - name: cadvisor
+          image: gcr.io/cadvisor/cadvisor:v0.52.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9200:8080/tcp"
+        - name: exportarr-radarr
+          image: ghcr.io/onedr0p/exportarr:v2.0.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9707:9707/tcp"
+        - name: exportarr-sonarr
+          image: ghcr.io/onedr0p/exportarr:v2.0.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9708:9708/tcp"
+        - name: exportarr-prowlarr
+          image: ghcr.io/onedr0p/exportarr:v2.0.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9709:9709/tcp"
+        - name: exportarr-bazarr
+          image: ghcr.io/onedr0p/exportarr:v2.0.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9710:9710/tcp"
+        - name: nzbget-exporter
+          image: frebib/nzbget-exporter@sha256:af2cb4ef63b5801f6e0002562dfe3e36e1c4bf1777e0a96d2cad9c322722a692
+          compose_dir: ~/monitoring
+          ports:
+            - "9452:9452/tcp"
+        - name: jellyfin-exporter
+          image: rebelcore/jellyfin-exporter:v1.6.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9594:9594/tcp"
+          notes: "Enabled --collector.transcoding alongside default media, playing, system, and users collectors."
+    usenet_credentials_sheet:
+      name: Homelab credentials
+      gdrive_file_id_ref: media.usenet_credentials_sheet_id
+      notes: >
+        Authoritative Google Sheet for Usenet provider/indexer credentials, plans, and
+        expirations (shared account). NZBGeek expired 2026-12-05 and is intentionally
+        absent from Prowlarr.
+
+  caffeine:
+    lan_ip:
+      secret_ref: hosts.caffeine.lan_ip
+    mac:
+      secret_ref: hosts.caffeine.mac
+    interfaces:
+      eth_router:
+        ip:
+          secret_ref: hosts.caffeine.lan_ip
+        subnet:
+          secret_ref: network.lan_subnet
+      eth_poe:
+        ip:
+          secret_ref: hosts.caffeine.poe_ip
+        subnet:
+          secret_ref: hosts.caffeine.poe_subnet
+    os: Ubuntu 24.04.3 LTS
+    timezone: Etc/UTC # Pending manual change to America/Los_Angeles (requires interactive sudo password)
+    hardware:
+      model: Beelink EQi12 (AZW EQ, BIOS EQI12D402 2025-03-19)
+      cpu: "12th Gen Intel Core i3-1220P (10 cores / 12 threads: 2 P-cores @ 4.4 GHz + 8 E-cores @ 3.3 GHz, 12 MB cache)"
+      gpu: "Intel UHD Graphics (Alder Lake-UP3 GT1, 8086:46b3)"
+      ram: "16 GB (15.4 GiB usable, 4 GiB swap)"
+      storage:
+        - device: /dev/nvme0n1
+          model: Lexar NM610 PRO 512GB NVMe SSD (DRAM-less)
+          mount: "/ (466 GiB ext4 LV)"
+        - device: /dev/nvme1n1
+          model: Samsung SSD 980 1TB NVMe SSD (DRAM-less)
+          mount: "/mnt/nvr_cache (932 GiB XFS)"
+        - device: /dev/sda
+          model: WD Purple Pro 12TB (WDC WD122PURP-85CCFY0) in Sabrent USB 3.0 enclosure (JMicron 152d:a578)
+          mount: "/mnt/nvr_storage (10.9 TiB XFS)"
+      network: Dual Realtek RTL8111/8168 GbE (eth_router, eth_poe) + Intel Wi-Fi 6 AX200 / BT (unused)
+    kernel_tweaks:
+      grub_cmdline: "nvme_core.default_ps_max_latency_us=0 intel_idle.max_cstate=1"
+      modprobe: "/etc/modprobe.d/disable-uas.conf (usb-storage quirks=152d:a578:u)"
+      notes: >
+        Applied 2026-06-26 to resolve recurring hard freezes / i915 forcewake timeouts
+        caused by Alder Lake-P deep C-states and DRAM-less NVMe APST power states.
+    role: NVR / Cameras (Frigate)
+    monitoring_posture: >
+      Externally probed from boron (ICMP + HTTP :8971); local native monitoring agents
+      (node_exporter, alloy, smartmontools, cAdvisor) deferred pending interactive sudo session.
+    tailscale:
+      enabled: true
+      ip:
+        secret_ref: hosts.caffeine.tailscale_ip
+      dns_label: caffeine
+      tailnet_domain:
+        secret_ref: network.tailnet_domain
+      serve:
+        - service: frigate
+          exposure: tailnet_only
+          upstream: "http://localhost:8971"
+    docker:
+      compose_version: "2.40.1"
+      containers:
+        - name: frigate
+          image: ghcr.io/blakeblackshear/frigate:0.16.3
+          compose_dir: ~/nvr
+          config_path: /mnt/nvr_cache/config/config.yaml
+          ports:
+            - "8971:8971/tcp"
+            - "8554:8554/tcp"
+            - "8555:8555/tcp"
+            - "8555:8555/udp"
+            - "5000/tcp (internal)"
+          vault_refs:
+            genai: frigate.genai_api_key
+          cameras:
+            notes: >
+              Camera accounts currently use generic default usernames (tracked in
+              ~/homelab-todo.md to rotate to unique usernames and move back into
+              secrets.sops.yaml).
+            poe_cameras:
+              ip_refs:
+                - frigate.cam_poe_1_ip
+                - frigate.cam_poe_2_ip
+                - frigate.cam_poe_3_ip
+              rtsp_user: admin
+              rtsp_login_ref: frigate.cam_poe_pass
+            lan_cameras:
+              - alias: reolink
+                ip_ref: frigate.cam_lan_1_ip
+                user: frigate
+                login_ref: frigate.cam_lan_1_pass
+                notes: "Mapped via Compose extra_hosts for HTTP-FLV & ONVIF."
+              - alias: amcrest-wifi
+                ip_ref: frigate.cam_lan_2_ip
+                rtsp_user: admin
+                onvif_user: onvif
+                login_ref: frigate.cam_lan_2_pass
+                notes: "Mapped via Compose extra_hosts for RTSP & ONVIF."
+
+  fluorine:
+    lan_ip:
+      secret_ref: hosts.fluorine.lan_ip
+    mac:
+      secret_ref: hosts.fluorine.mac
+    interface: enp0s31f6
+    os: Ubuntu 26.04.1 LTS
+    timezone: America/Los_Angeles
+    role: General / Compute / Game Servers (Valheim)
+    native_agents:
+      - "prometheus-node-exporter (9100/tcp; textfiles at /var/lib/node_exporter/textfile_collector)"
+      - "node-textfile-collector.timer (5m: SMART via smartmontools, reboot-required, Valheim backup age)"
+      - "alloy (systemd-journald, kernel, and Docker container logs -> Loki boron:3100)"
+    tailscale:
+      enabled: false
+      notes: "Removed from tailnet; reached via boron's LAN subnet route."
+    docker:
+      compose_version: "v5.6.0"
+      containers:
+        - name: valheim
+          image: ghcr.io/lloesche/valheim-server:sha-0ab6cdcc16dd
+          compose_dir: ~/valheim
+          ports:
+            - "2456-2457:2456-2457/udp"
+            - "8080:80/tcp (LAN-only status HTTP)"
+          volumes:
+            - ~/valheim/config:/config
+            - ~/valheim/data:/opt/valheim
+          config:
+            subdomain: valheim
+            domain:
+              secret_ref: network.domain
+            game_port: 2456
+            query_port: 2457
+            server_name:
+              secret_ref: valheim.server_name
+            world_name:
+              secret_ref: valheim.world_name
+            password:
+              secret_ref: valheim.server_pass
+            public: true
+            mode: bepinex_serverside_only_vanilla_clients
+            bepinex: true
+            world_modifiers:
+              resources: "muchmore (2x)"
+              raids: none
+              portals: "casual (all items)"
+            mods:
+              installer_script: ~/valheim/install-mods.py
+              config_dir: ~/valheim/config/bepinex
+              packages:
+                - "ValheimModding/YamlDotNet (16.3.1)"
+                - "ArgusMagnus/ServersideQoL (2.6.2)"
+                - "ArgusMagnus/ServersideQoL_AutoDoors (2.5.1)"
+                - "ArgusMagnus/ServersideQoL_AutoMapTables (2.5.1)"
+                - "ArgusMagnus/ServersideQoL_AutoPortalHub (2.6.1)"
+                - "ArgusMagnus/ServersideQoL_AutoProcess (2.3.0)"
+                - "ArgusMagnus/ServersideQoL_AutoStore (2.5.1)"
+                - "ArgusMagnus/ServersideQoL_ContainerSigns (2.4.4)"
+                - "ArgusMagnus/ServersideQoL_ContainerSizes (2.0.11)"
+                - "ArgusMagnus/ServersideQoL_JustSleep (2.0.11)"
+                - "ArgusMagnus/ServersideQoL_LetItFloat (2.6.0)"
+                - "ArgusMagnus/ServersideQoL_MultiplayerTweaks (2.6.1)"
+                - "ArgusMagnus/ServersideQoL_Player (2.6.1)"
+                - "ArgusMagnus/ServersideQoL_PrefabConfigurator (2.3.0)"
+                - "ArgusMagnus/ServersideQoL_Recycler (2.6.1)"
+                - "ArgusMagnus/ServersideQoL_TameAssist (2.1.0)"
+                - "ArgusMagnus/ServersideQoL_Treesurrection (2.1.1)"
+            backups: "every 6h (7-day retention)"
+          notes: >
+            Direct router UDP 2456-2457 port forward from the valheim subdomain to fluorine.
+            SERVER_PUBLIC=true is required for Steam A2S queries on UDP 2457 (used by Homepage
+            gamedig widget and container STATUS_HTTP on :8080/status.json).
+        - name: cadvisor
+          image: gcr.io/cadvisor/cadvisor:v0.52.1
+          compose_dir: ~/monitoring
+          ports:
+            - "9200:8080/tcp"
+
+  titanium:
+    lan_ip:
+      secret_ref: hosts.titanium.lan_ip
+    mac:
+      secret_ref: hosts.titanium.mac
+    interface: enp6s0
+    os: Ubuntu 26.04.1 LTS
+    timezone: America/Los_Angeles
+    role: General / Non-Docker host
+    native_agents:
+      - "prometheus-node-exporter (9100/tcp; textfiles at /var/lib/node_exporter/textfile_collector)"
+      - "node-textfile-collector.timer (5m: SMART via smartmontools, reboot-required)"
+      - "alloy (systemd-journald and kernel logs -> Loki boron:3100)"
+    tailscale:
+      enabled: false
+    docker:
+      installed: false
+      containers: []

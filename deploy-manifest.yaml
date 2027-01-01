@@ -1,0 +1,922 @@
+version: 1
+
+validators:
+  prometheus_image: "prom/prometheus:v3.17.0"
+  alertmanager_image: "prom/alertmanager:v0.35.1"
+
+hosts:
+  boron:
+    transport: local
+    interactive_sudo: false
+    services:
+      common:
+        order: 1
+        type: files
+        files:
+          - src: common/docker/common.yml
+            dest: ~/common.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change: none
+
+      cloudflare-ddns:
+        order: 10
+        depends_on: [common]
+        type: compose
+        compose_dir: ~/cloudflare-ddns
+        compose_file: hosts/boron/cloudflare-ddns/docker-compose.yml
+        uses_common_yml: true
+        env_files:
+          - dest: ~/cloudflare-ddns/.env
+            owner: user
+            mode: "0600"
+            sudo: false
+            format: dotenv
+            on_change:
+              action: compose_up
+              services: [cloudflare-ddns]
+            vars:
+              CLOUDFLARE_API_TOKEN: "${cloudflare.api_token}"
+              DOMAINS: "homelab.${network.domain}"
+        files:
+          - src: hosts/boron/cloudflare-ddns/docker-compose.yml
+            dest: ~/cloudflare-ddns/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: [cloudflare-ddns]
+
+      homepage:
+        order: 20
+        depends_on: [common]
+        type: compose
+        compose_dir: ~/homepage
+        compose_file: hosts/boron/homepage/docker-compose.yml
+        uses_common_yml: true
+        env_files:
+          - dest: ~/homepage/.env
+            owner: user
+            mode: "0600"
+            sudo: false
+            format: dotenv
+            on_change:
+              action: compose_up
+              services: [homepage]
+            vars:
+              HOMEPAGE_ALLOWED_HOSTS: "boron.${network.tailnet_domain},boron.${network.tailnet_domain}:3000,boron:3000,${hosts.boron.lan_ip}:3000,localhost:3000,127.0.0.1:3000"
+              HOMEPAGE_VAR_BORON_IP: "${hosts.boron.lan_ip}"
+              HOMEPAGE_VAR_CHLORINE_IP: "${hosts.chlorine.lan_ip}"
+              HOMEPAGE_VAR_FLUORINE_IP: "${hosts.fluorine.lan_ip}"
+              HOMEPAGE_VAR_DOMAIN: "${network.domain}"
+        files:
+          - src: hosts/boron/homepage/docker-compose.yml
+            dest: ~/homepage/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: [homepage]
+          - src: hosts/boron/homepage/config/services.yaml
+            dest: ~/homepage/config/services.yaml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change: none
+          - src: hosts/boron/homepage/config/bookmarks.yaml
+            dest: ~/homepage/config/bookmarks.yaml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change: none
+          - src: hosts/boron/homepage/config/settings.yaml
+            dest: ~/homepage/config/settings.yaml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change: none
+          - src: hosts/boron/homepage/config/widgets.yaml
+            dest: ~/homepage/config/widgets.yaml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change: none
+          - src: hosts/boron/homepage/config/docker.yaml
+            dest: ~/homepage/config/docker.yaml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change: none
+
+      nginx:
+        order: 30
+        depends_on: [common]
+        type: compose
+        compose_dir: ~/nginx
+        compose_file: hosts/boron/nginx/docker-compose.yml
+        uses_common_yml: true
+        env_files:
+          - dest: ~/nginx/.env
+            owner: user
+            mode: "0600"
+            sudo: false
+            format: dotenv
+            on_change:
+              action: compose_up
+              services: [nginx]
+            vars:
+              BORON_IP: "${hosts.boron.lan_ip}"
+        files:
+          - src: hosts/boron/nginx/docker-compose.yml
+            dest: ~/nginx/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: [nginx]
+
+      monitoring:
+        order: 40
+        type: compose
+        compose_dir: ~/monitoring
+        compose_file: hosts/boron/monitoring/docker-compose.yml
+        uses_common_yml: false
+        validators: [promtool, amtool]
+        force_recreate_on_env_change: [alertmanager, prometheus]
+        env_files:
+          - dest: ~/monitoring/.env
+            owner: user
+            mode: "0600"
+            sudo: false
+            format: dotenv
+            force_recreate_on_env_change: [alertmanager, prometheus]
+            on_change:
+              action: compose_up
+              services: [prometheus, alertmanager, grafana, blackbox-exporter, json-exporter]
+            vars:
+              BORON_IP: "${hosts.boron.lan_ip}"
+              CHLORINE_IP: "${hosts.chlorine.lan_ip}"
+              FLUORINE_IP: "${hosts.fluorine.lan_ip}"
+              TITANIUM_IP: "${hosts.titanium.lan_ip}"
+              CAFFEINE_IP: "${hosts.caffeine.lan_ip}"
+              GATEWAY_IP: "${network.gateway_ip}"
+              DOMAIN: "${network.domain}"
+              GRAFANA_ADMIN_USER: "admin"
+              GRAFANA_ADMIN_PASSWORD: "${monitoring.grafana_admin_password}"
+              GRAFANA_ANONYMOUS_ENABLED: "true"
+              DISCORD_ALERTS_WEBHOOK: "${monitoring.discord_alerts_webhook}"
+              HEALTHCHECKS_WATCHDOG_URL: "${monitoring.healthchecks_watchdog_url}"
+        files:
+          - src: hosts/boron/monitoring/docker-compose.yml
+            dest: ~/monitoring/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: []
+          - src: hosts/boron/monitoring/subscriptions.json
+            dest: ~/monitoring/subscriptions.json
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change: none
+          - src: hosts/boron/monitoring/prometheus/prometheus.yml
+            dest: ~/monitoring/prometheus/prometheus.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: http_reload
+              url: "http://127.0.0.1:9090/-/reload"
+              service: prometheus
+          - src: hosts/boron/monitoring/alertmanager/alertmanager.yml
+            dest: ~/monitoring/alertmanager/alertmanager.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: http_reload
+              url: "http://127.0.0.1:9093/-/reload"
+              service: alertmanager
+          - src: hosts/boron/monitoring/blackbox/blackbox.yml
+            dest: ~/monitoring/blackbox/blackbox.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_restart
+              services: [blackbox-exporter]
+          - src: hosts/boron/monitoring/json-exporter/config.yml
+            dest: ~/monitoring/json-exporter/config.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_restart
+              services: [json-exporter]
+          - src: hosts/boron/monitoring/loki/loki-config.yaml
+            dest: ~/monitoring/loki/loki-config.yaml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_restart
+              services: [loki]
+          - src: hosts/boron/monitoring/grafana/provisioning/datasources/datasources.yml
+            dest: ~/monitoring/grafana/provisioning/datasources/datasources.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_restart
+              services: [grafana]
+          - src: hosts/boron/monitoring/grafana/provisioning/dashboards/dashboards.yml
+            dest: ~/monitoring/grafana/provisioning/dashboards/dashboards.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_restart
+              services: [grafana]
+        sync_dirs:
+          - src: hosts/boron/monitoring/prometheus/rules
+            dest: ~/monitoring/prometheus/rules
+            owner: user
+            mode: "0644"
+            sudo: false
+            delete: true
+            on_change:
+              action: http_reload
+              url: "http://127.0.0.1:9090/-/reload"
+              service: prometheus
+          - src: hosts/boron/monitoring/loki/rules/fake
+            dest: ~/monitoring/loki/rules/fake
+            owner: user
+            mode: "0644"
+            sudo: false
+            delete: true
+            on_change:
+              action: compose_restart
+              services: [loki]
+          - src: hosts/boron/monitoring/grafana/provisioning/dashboards/json
+            dest: ~/monitoring/grafana/provisioning/dashboards/json
+            owner: user
+            mode: "0644"
+            sudo: false
+            delete: true
+            on_change: none
+
+      system:
+        order: 50
+        type: system
+        env_files:
+          - dest: /etc/alloy/alloy.env
+            owner: "root:root"
+            mode: "0600"
+            sudo: true
+            atomic_stdin: true
+            format: systemd
+            on_change:
+              action: daemon_reload_and_restart
+              unit: alloy
+            vars:
+              LOKI_URL: "http://${hosts.boron.lan_ip}:3100/loki/api/v1/push"
+        files:
+          - src: hosts/boron/system/docker-daemon.json
+            dest: /etc/docker/daemon.json
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: systemd_reload
+              unit: docker
+          - src: hosts/boron/system/99-tailscale.conf
+            dest: /etc/sysctl.d/99-tailscale.conf
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: sysctl
+              path: /etc/sysctl.d/99-tailscale.conf
+          - src: common/alloy/config-docker.alloy
+            dest: /etc/alloy/config.alloy
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: systemd_reload
+              unit: alloy
+          - src: common/systemd/alloy-env.conf
+            dest: /etc/systemd/system/alloy.service.d/env.conf
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: alloy
+          - src: common/systemd/prometheus-node-exporter.default
+            dest: /etc/default/prometheus-node-exporter
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: prometheus-node-exporter
+          - src: common/systemd/node-textfile-collector.service
+            dest: /etc/systemd/system/node-textfile-collector.service
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: node-textfile-collector.timer
+          - src: common/systemd/node-textfile-collector.timer
+            dest: /etc/systemd/system/node-textfile-collector.timer
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: node-textfile-collector.timer
+          - src: common/systemd/collect-node-textfiles.py
+            dest: /usr/local/bin/collect-node-textfiles.py
+            owner: "root:root"
+            mode: "0755"
+            sudo: true
+            on_change: none
+
+  chlorine:
+    transport: ssh
+    interactive_sudo: false
+    services:
+      common:
+        order: 1
+        type: files
+        files:
+          - src: common/docker/common.yml
+            dest: ~/common.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change: none
+
+      arr:
+        order: 10
+        depends_on: [common]
+        type: compose
+        compose_dir: ~/arr
+        compose_file: hosts/chlorine/arr/docker-compose.yml
+        uses_common_yml: true
+        env_files:
+          - dest: ~/arr/.env
+            owner: user
+            mode: "0600"
+            sudo: false
+            format: dotenv
+            on_change:
+              action: compose_up
+              services: [recyclarr]
+            vars:
+              RADARR_API_KEY: "${media.radarr_api_key}"
+              SONARR_API_KEY: "${media.sonarr_api_key}"
+        files:
+          - src: hosts/chlorine/arr/docker-compose.yml
+            dest: ~/arr/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: []
+          - src: hosts/chlorine/arr/recyclarr/recyclarr.yml
+            dest: ~/arr/recyclarr/recyclarr.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_restart
+              services: [recyclarr]
+          - src: hosts/chlorine/arr/recyclarr/settings.yml
+            dest: ~/arr/recyclarr/settings.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_restart
+              services: [recyclarr]
+
+      jellyfin:
+        order: 20
+        type: compose
+        compose_dir: ~/jellyfin
+        compose_file: hosts/chlorine/jellyfin/docker-compose.yml
+        uses_common_yml: false
+        files:
+          - src: hosts/chlorine/jellyfin/docker-compose.yml
+            dest: ~/jellyfin/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: [jellyfin]
+
+      monitoring:
+        order: 30
+        depends_on: [arr]
+        type: compose
+        compose_dir: ~/monitoring
+        compose_file: hosts/chlorine/monitoring/docker-compose.yml
+        uses_common_yml: false
+        env_files:
+          - dest: ~/monitoring/.env
+            owner: user
+            mode: "0600"
+            sudo: false
+            format: dotenv
+            on_change:
+              action: compose_up
+              services:
+                - exportarr-radarr
+                - exportarr-sonarr
+                - exportarr-prowlarr
+                - exportarr-bazarr
+                - nzbget-exporter
+                - jellyfin-exporter
+            vars:
+              CHLORINE_IP: "${hosts.chlorine.lan_ip}"
+              RADARR_API_KEY: "${media.radarr_api_key}"
+              SONARR_API_KEY: "${media.sonarr_api_key}"
+              PROWLARR_API_KEY: "${media.prowlarr_api_key}"
+              BAZARR_API_KEY: "${media.bazarr_api_key}"
+              NZBGET_USERNAME: "${media.nzbget_control_user}"
+              NZBGET_PASSWORD: "${media.nzbget_control_pass}"
+              JELLYFIN_API_KEY: "${media.jellyfin_exporter_api_key}"
+        files:
+          - src: hosts/chlorine/monitoring/docker-compose.yml
+            dest: ~/monitoring/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: []
+
+      system:
+        order: 50
+        type: system
+        env_files:
+          - dest: /etc/alloy/alloy.env
+            owner: "root:root"
+            mode: "0600"
+            sudo: true
+            atomic_stdin: true
+            format: systemd
+            on_change:
+              action: daemon_reload_and_restart
+              unit: alloy
+            vars:
+              LOKI_URL: "http://${hosts.boron.lan_ip}:3100/loki/api/v1/push"
+        files:
+          - src: common/alloy/config-docker.alloy
+            dest: /etc/alloy/config.alloy
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: systemd_reload
+              unit: alloy
+          - src: common/systemd/alloy-env.conf
+            dest: /etc/systemd/system/alloy.service.d/env.conf
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: alloy
+          - src: common/systemd/prometheus-node-exporter.default
+            dest: /etc/default/prometheus-node-exporter
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: prometheus-node-exporter
+          - src: common/systemd/node-textfile-collector.service
+            dest: /etc/systemd/system/node-textfile-collector.service
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: node-textfile-collector.timer
+          - src: common/systemd/node-textfile-collector.timer
+            dest: /etc/systemd/system/node-textfile-collector.timer
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: node-textfile-collector.timer
+          - src: common/systemd/collect-node-textfiles.py
+            dest: /usr/local/bin/collect-node-textfiles.py
+            owner: "root:root"
+            mode: "0755"
+            sudo: true
+            on_change: none
+
+  fluorine:
+    transport: ssh
+    interactive_sudo: false
+    services:
+      valheim:
+        order: 10
+        type: compose
+        compose_dir: ~/valheim
+        compose_file: hosts/fluorine/valheim/docker-compose.yml
+        uses_common_yml: false
+        active_player_guard:
+          enabled: true
+          url: "http://${hosts.fluorine.lan_ip}:8080/status.json"
+          field: player_count
+          abort_if_gt: 0
+        env_files:
+          - dest: ~/valheim/.env
+            owner: user
+            mode: "0600"
+            sudo: false
+            format: dotenv
+            on_change:
+              action: compose_up
+              services: [valheim]
+            vars:
+              SERVER_NAME: "${valheim.server_name}"
+              WORLD_NAME: "${valheim.world_name}"
+              SERVER_PASS: "${valheim.server_pass}"
+        files:
+          - src: hosts/fluorine/valheim/docker-compose.yml
+            dest: ~/valheim/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: [valheim]
+          - src: hosts/fluorine/valheim/install-mods.py
+            dest: ~/valheim/install-mods.py
+            owner: user
+            mode: "0755"
+            sudo: false
+            on_change: none
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.AutoDoors.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.AutoDoors.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.AutoMapTables.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.AutoMapTables.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.AutoPortalHub.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.AutoPortalHub.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.AutoProcess.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.AutoProcess.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.AutoStore.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.AutoStore.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.ContainerSigns.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.ContainerSigns.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.ContainerSizes.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.ContainerSizes.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.JustSleep.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.JustSleep.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.LetItFloat.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.LetItFloat.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.MultiplayerTweaks.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.MultiplayerTweaks.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.Player.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.Player.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.PrefabConfigurator.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.PrefabConfigurator.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.Recycler.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.Recycler.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.TameAssist.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.TameAssist.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.Treesurrection.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.Treesurrection.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/ArgusMagnus.ServersideQoL.cfg
+            dest: ~/valheim/config/bepinex/ArgusMagnus.ServersideQoL.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+          - src: hosts/fluorine/valheim/bepinex/BepInEx.cfg
+            dest: ~/valheim/config/bepinex/BepInEx.cfg
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: compose_restart
+              services: [valheim]
+
+      monitoring:
+        order: 20
+        type: compose
+        compose_dir: ~/monitoring
+        compose_file: hosts/fluorine/monitoring/docker-compose.yml
+        uses_common_yml: false
+        files:
+          - src: hosts/fluorine/monitoring/docker-compose.yml
+            dest: ~/monitoring/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: [cadvisor]
+
+      system:
+        order: 50
+        type: system
+        env_files:
+          - dest: /etc/alloy/alloy.env
+            owner: "root:root"
+            mode: "0600"
+            sudo: true
+            atomic_stdin: true
+            format: systemd
+            on_change:
+              action: daemon_reload_and_restart
+              unit: alloy
+            vars:
+              LOKI_URL: "http://${hosts.boron.lan_ip}:3100/loki/api/v1/push"
+        files:
+          - src: common/alloy/config-docker.alloy
+            dest: /etc/alloy/config.alloy
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: systemd_reload
+              unit: alloy
+          - src: common/systemd/alloy-env.conf
+            dest: /etc/systemd/system/alloy.service.d/env.conf
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: alloy
+          - src: common/systemd/prometheus-node-exporter.default
+            dest: /etc/default/prometheus-node-exporter
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: prometheus-node-exporter
+          - src: common/systemd/node-textfile-collector.service
+            dest: /etc/systemd/system/node-textfile-collector.service
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: node-textfile-collector.timer
+          - src: common/systemd/node-textfile-collector.timer
+            dest: /etc/systemd/system/node-textfile-collector.timer
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: node-textfile-collector.timer
+          - src: common/systemd/collect-node-textfiles.py
+            dest: /usr/local/bin/collect-node-textfiles.py
+            owner: "root:root"
+            mode: "0755"
+            sudo: true
+            on_change: none
+
+  titanium:
+    transport: ssh
+    interactive_sudo: false
+    services:
+      system:
+        order: 50
+        type: system
+        env_files:
+          - dest: /etc/alloy/alloy.env
+            owner: "root:root"
+            mode: "0600"
+            sudo: true
+            atomic_stdin: true
+            format: systemd
+            on_change:
+              action: daemon_reload_and_restart
+              unit: alloy
+            vars:
+              LOKI_URL: "http://${hosts.boron.lan_ip}:3100/loki/api/v1/push"
+        files:
+          - src: common/alloy/config-host.alloy
+            dest: /etc/alloy/config.alloy
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: systemd_reload
+              unit: alloy
+          - src: common/systemd/alloy-env.conf
+            dest: /etc/systemd/system/alloy.service.d/env.conf
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: alloy
+          - src: common/systemd/prometheus-node-exporter.default
+            dest: /etc/default/prometheus-node-exporter
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: prometheus-node-exporter
+          - src: common/systemd/node-textfile-collector.service
+            dest: /etc/systemd/system/node-textfile-collector.service
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: node-textfile-collector.timer
+          - src: common/systemd/node-textfile-collector.timer
+            dest: /etc/systemd/system/node-textfile-collector.timer
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            on_change:
+              action: daemon_reload_and_restart
+              unit: node-textfile-collector.timer
+          - src: common/systemd/collect-node-textfiles.py
+            dest: /usr/local/bin/collect-node-textfiles.py
+            owner: "root:root"
+            mode: "0755"
+            sudo: true
+            on_change: none
+
+  caffeine:
+    transport: ssh
+    interactive_sudo: true
+    services:
+      nvr:
+        order: 10
+        type: compose
+        compose_dir: ~/nvr
+        compose_file: hosts/caffeine/nvr/docker-compose.yml
+        uses_common_yml: false
+        env_files:
+          - dest: ~/nvr/.env
+            owner: user
+            mode: "0600"
+            sudo: false
+            format: dotenv
+            on_change:
+              action: compose_up
+              services: [frigate]
+            vars:
+              FRIGATE_GENAI_API_KEY: "${frigate.genai_api_key}"
+              FRIGATE_CAM_POE_1_IP: "${frigate.cam_poe_1_ip}"
+              FRIGATE_CAM_POE_2_IP: "${frigate.cam_poe_2_ip}"
+              FRIGATE_CAM_POE_3_IP: "${frigate.cam_poe_3_ip}"
+              FRIGATE_CAM_POE_USER: "admin"
+              FRIGATE_CAM_POE_PASS: "${frigate.cam_poe_pass}"
+              FRIGATE_CAM_LAN_1_IP: "${frigate.cam_lan_1_ip}"
+              FRIGATE_CAM_LAN_1_USER: "frigate"
+              FRIGATE_CAM_LAN_1_PASS: "${frigate.cam_lan_1_pass}"
+              FRIGATE_CAM_LAN_2_IP: "${frigate.cam_lan_2_ip}"
+              FRIGATE_CAM_LAN_2_RTSP_USER: "admin"
+              FRIGATE_CAM_LAN_2_ONVIF_USER: "onvif"
+              FRIGATE_CAM_LAN_2_PASS: "${frigate.cam_lan_2_pass}"
+        files:
+          - src: hosts/caffeine/nvr/docker-compose.yml
+            dest: ~/nvr/docker-compose.yml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_up
+              services: [frigate]
+          - src: hosts/caffeine/nvr/config.yaml
+            dest: /mnt/nvr_cache/config/config.yaml
+            owner: user
+            mode: "0644"
+            sudo: false
+            on_change:
+              action: compose_restart
+              services: [frigate]
+
+      system:
+        order: 50
+        type: system
+        files:
+          - src: hosts/caffeine/system/disable-uas.conf
+            dest: /etc/modprobe.d/disable-uas.conf
+            owner: "root:root"
+            mode: "0644"
+            sudo: true
+            interactive_sudo: true
+            on_change:
+              action: manual_reboot_required
+              reason: "Run update-initramfs -u and reboot after modifying /etc/modprobe.d/disable-uas.conf"
