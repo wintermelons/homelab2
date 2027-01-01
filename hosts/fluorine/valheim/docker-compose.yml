@@ -1,0 +1,27 @@
+services:
+  valheim:
+    container_name: valheim
+    image: ghcr.io/lloesche/valheim-server:sha-0ab6cdcc16dd
+    restart: unless-stopped
+    cap_add:
+      - sys_nice
+    stop_grace_period: 2m
+    ports:
+      - "2456-2457:2456-2457/udp"
+      - "8080:80/tcp"
+    volumes:
+      - ./config:/config
+      - ./data:/opt/valheim
+    environment:
+      - TZ=America/Los_Angeles
+      - SERVER_NAME=${SERVER_NAME}
+      - WORLD_NAME=${WORLD_NAME}
+      - SERVER_PASS=${SERVER_PASS}
+      - SERVER_PUBLIC=true
+      - BACKUPS=true
+      - BACKUPS_CRON=0 */6 * * *
+      - BACKUPS_MAX_AGE=7
+      - STATUS_HTTP=true
+      - STATUS_HTTP_PORT=80
+      - SERVER_ARGS=-modifier resources muchmore -modifier raids none -modifier portals casual
+      - BEPINEX=true
