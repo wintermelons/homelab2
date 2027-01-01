@@ -415,6 +415,59 @@ class TestRedactionAndDiffs(unittest.TestCase):
             self.assertEqual(deployer.check(host="boron"), 0)
             self.assertIn("Zero drift", out2.getvalue())
 
+    def test_check_preserves_crlf_line_endings_over_ssh_without_false_drift(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            crlf_content = b"## Comment line\r\nKey = Value\n"
+            (repo / "mod.cfg").write_bytes(crlf_content)
+            manifest = {
+                "version": 1,
+                "hosts": {
+                    "fluorine": {
+                        "transport": "ssh",
+                        "services": {
+                            "valheim": {
+                                "order": 10,
+                                "type": "files",
+                                "files": [
+                                    {
+                                        "src": "mod.cfg",
+                                        "dest": "~/valheim/config/bepinex/mod.cfg",
+                                        "owner": "root:root",
+                                        "mode": "0644",
+                                        "sudo": True,
+                                        "on_change": "none",
+                                    }
+                                ],
+                            }
+                        },
+                    }
+                },
+            }
+            manifest_path = repo / "deploy-manifest.yaml"
+            manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+            def fake_runner(cmd, **kwargs):
+                return deploy.CommandResult(
+                    returncode=0, stdout=crlf_content.decode("utf-8"), stderr=""
+                )
+
+            out = io.StringIO()
+            deployer = deploy.Deployer(
+                repo_root=repo,
+                manifest_path=manifest_path,
+                vault_path=self.vault_path,
+                age_key_file=self.key_file,
+                runner=fake_runner,
+                out=out,
+                err=io.StringIO(),
+            )
+            self.assertEqual(deployer.check(host="fluorine"), 0)
+            self.assertIn("Zero drift", out.getvalue())
+
     def test_env_diff_masks_unvaulted_rotated_and_escaped_secrets_and_empty_new_file(
         self,
     ) -> None:

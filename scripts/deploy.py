@@ -1462,11 +1462,17 @@ class Deployer:
             if not use_sudo:
                 if not local_path.is_file():
                     return None, None
-                return local_path.read_text(encoding="utf-8", errors="replace"), None
+                return (
+                    local_path.read_bytes().decode("utf-8", errors="replace"),
+                    None,
+                )
             if interactive_sudo:
                 try:
                     if local_path.is_file():
-                        return local_path.read_text(encoding="utf-8", errors="replace"), None
+                        return (
+                            local_path.read_bytes().decode("utf-8", errors="replace"),
+                            None,
+                        )
                     return None, None
                 except PermissionError:
                     return None, "interactive sudo required to read target"
@@ -1647,7 +1653,9 @@ class Deployer:
                         if not src_path.is_file():
                             raise DeployError(f"Missing source file: {src_path}")
                         dest = str(fe["dest"])
-                        desired = src_path.read_text(encoding="utf-8", errors="replace")
+                        desired = src_path.read_bytes().decode(
+                            "utf-8", errors="replace"
+                        )
                         current, skip_reason = self._read_target_file(
                             host_name=host_name,
                             transport=transport,
@@ -1684,8 +1692,8 @@ class Deployer:
                             dest=dest_dir,
                         )
                         for rel in desired_rels:
-                            desired = (src_dir / rel).read_text(
-                                encoding="utf-8", errors="replace"
+                            desired = (src_dir / rel).read_bytes().decode(
+                                "utf-8", errors="replace"
                             )
                             current, skip_reason = self._read_target_file(
                                 host_name=host_name,
@@ -2144,7 +2152,9 @@ class Deployer:
                             )
                             continue
                         src_path = self.repo_root / fe["src"]
-                        desired = src_path.read_text(encoding="utf-8", errors="replace")
+                        desired = src_path.read_bytes().decode(
+                            "utf-8", errors="replace"
+                        )
                         current, _ = self._read_target_file(
                             host_name=host_name,
                             transport=transport,
@@ -2186,8 +2196,8 @@ class Deployer:
                         )
                         if not dir_changed:
                             for rel in desired_rels:
-                                desired = (src_dir / rel).read_text(
-                                    encoding="utf-8", errors="replace"
+                                desired = (src_dir / rel).read_bytes().decode(
+                                    "utf-8", errors="replace"
                                 )
                                 current, _ = self._read_target_file(
                                     host_name=host_name,
