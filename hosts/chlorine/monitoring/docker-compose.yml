@@ -1,0 +1,112 @@
+services:
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    container_name: cadvisor
+    restart: unless-stopped
+    privileged: true
+    command:
+      - "--docker_only=true"
+      - "--housekeeping_interval=30s"
+      - "--disable_metrics=advtcp,cpu_topology,cpuset,hugetlb,memory_numa,process,referenced_memory,resctrl,sched,tcp,udp"
+    ports:
+      - "9200:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    environment:
+      - TZ=America/Los_Angeles
+
+  exportarr-radarr:
+    image: ghcr.io/onedr0p/exportarr:v2.0.1
+    container_name: exportarr-radarr
+    restart: unless-stopped
+    command: ["radarr"]
+    environment:
+      - PORT=9707
+      - URL=http://radarr:7878
+      - APIKEY=${RADARR_API_KEY}
+      - TZ=America/Los_Angeles
+    ports:
+      - "9707:9707"
+    networks:
+      - arr_default
+
+  exportarr-sonarr:
+    image: ghcr.io/onedr0p/exportarr:v2.0.1
+    container_name: exportarr-sonarr
+    restart: unless-stopped
+    command: ["sonarr"]
+    environment:
+      - PORT=9708
+      - URL=http://sonarr:8989
+      - APIKEY=${SONARR_API_KEY}
+      - TZ=America/Los_Angeles
+    ports:
+      - "9708:9708"
+    networks:
+      - arr_default
+
+  exportarr-prowlarr:
+    image: ghcr.io/onedr0p/exportarr:v2.0.1
+    container_name: exportarr-prowlarr
+    restart: unless-stopped
+    command: ["prowlarr"]
+    environment:
+      - PORT=9709
+      - URL=http://prowlarr:9696
+      - APIKEY=${PROWLARR_API_KEY}
+      - TZ=America/Los_Angeles
+    ports:
+      - "9709:9709"
+    networks:
+      - arr_default
+
+  exportarr-bazarr:
+    image: ghcr.io/onedr0p/exportarr:v2.0.1
+    container_name: exportarr-bazarr
+    restart: unless-stopped
+    command: ["bazarr"]
+    environment:
+      - PORT=9710
+      - URL=http://bazarr:6767
+      - APIKEY=${BAZARR_API_KEY}
+      - TZ=America/Los_Angeles
+    ports:
+      - "9710:9710"
+    networks:
+      - arr_default
+
+  nzbget-exporter:
+    image: frebib/nzbget-exporter@sha256:af2cb4ef63b5801f6e0002562dfe3e36e1c4bf1777e0a96d2cad9c322722a692
+    container_name: nzbget-exporter
+    restart: unless-stopped
+    environment:
+      - NZBGET_HOST=http://nzbget:6789
+      - NZBGET_USERNAME=${NZBGET_USERNAME}
+      - NZBGET_PASSWORD=${NZBGET_PASSWORD}
+      - NZBGET_LISTEN=:9452
+      - TZ=America/Los_Angeles
+    ports:
+      - "9452:9452"
+    networks:
+      - arr_default
+
+  jellyfin-exporter:
+    image: rebelcore/jellyfin-exporter:v1.6.1
+    container_name: jellyfin-exporter
+    restart: unless-stopped
+    command:
+      - "--collector.transcoding"
+    environment:
+      - JELLYFIN_ADDRESS=http://${CHLORINE_IP}:8096
+      - JELLYFIN_TOKEN=${JELLYFIN_API_KEY}
+      - TZ=America/Los_Angeles
+    ports:
+      - "9594:9594"
+
+networks:
+  arr_default:
+    external: true
