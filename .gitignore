@@ -1,15 +1,42 @@
 # Secrets & generated runtime files (never commit plaintext)
 .env
 .env.*
+*.env
+.envrc
 *.key
 *.pem
-*keys.txt
+*.crt
+*.p12
+*.pfx
+*.jks
+*[Kk][Ee][Yy]*.txt
+keys.json
+*.age
+*.decrypted
 *.decrypted.*
 
-# Stateful databases & local clutter
+# Stateful databases, runtime logs, backups & local clutter
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+*.log
+*.log.*
+logs/
+*.bak
+*.bak-*
+*.bak.*
+*.swp
+*.swo
+*.tmp
 .DS_Store
 __pycache__/
 *.pyc
