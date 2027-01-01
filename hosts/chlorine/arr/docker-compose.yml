@@ -1,0 +1,99 @@
+services:
+  # Manage indexers of Bittorrent and Usenet.
+  prowlarr:
+    container_name: prowlarr
+    image: lscr.io/linuxserver/prowlarr:3.2.1
+    extends:
+      file: ../common.yml
+      service: common
+    volumes:
+      - ./prowlarr:/config
+    ports:
+      - 9696:9696
+    labels:
+      - "homepage.group=Downloads (Arr)"
+      - "homepage.name=Prowlarr"
+      - "homepage.icon=sh-prowlarr"
+
+  # Searches for movies.
+  radarr:
+    container_name: radarr
+    image: lscr.io/linuxserver/radarr:7.1.2
+    extends:
+      file: ../common.yml
+      service: common
+    ports:
+      - 7878:7878
+    volumes:
+      - ./radarr:/config
+      - ./downloads:/downloads
+      - /hdd/movies:/movies
+    labels:
+      - "homepage.group=Downloads (Arr)"
+      - "homepage.name=Radarr"
+      - "homepage.icon=sh-radarr"
+
+  # Searches for TV shows.
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:4.0.20
+    container_name: sonarr
+    extends:
+      file: ../common.yml
+      service: common
+    volumes:
+      - ./sonarr:/config
+      - ./downloads:/downloads
+      - /hdd/shows:/tv
+    ports:
+      - 8989:8989
+    labels:
+      - "homepage.group=Downloads (Arr)"
+      - "homepage.name=Sonarr"
+      - "homepage.icon=sh-sonarr"
+
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:1.6.3
+    container_name: bazarr
+    extends:
+      file: ../common.yml
+      service: common
+    volumes:
+      - ./bazarr:/config
+      - /hdd/movies:/movies
+      - /hdd/shows:/tv
+    ports:
+      - 6767:6767
+    labels:
+      - "homepage.group=Downloads (Arr)"
+      - "homepage.name=Bazarr"
+      - "homepage.icon=sh-bazarr"
+
+  recyclarr:
+    image: ghcr.io/recyclarr/recyclarr:8.8.1
+    container_name: recyclarr
+    extends:
+      file: ../common.yml
+      service: common
+    user: 1000:1000
+    environment:
+      - RADARR_API_KEY=${RADARR_API_KEY}
+      - SONARR_API_KEY=${SONARR_API_KEY}
+    volumes:
+      - ./recyclarr:/config
+
+  nzbget:
+    image: lscr.io/linuxserver/nzbget:version-v26.3
+    container_name: nzbget
+    extends:
+      file: ../common.yml
+      service: common
+    volumes:
+      - ./nzbget:/config
+      # Most downloads will be put here.
+      - ./downloads:/downloads
+    ports:
+      - 6789:6789
+    labels:
+      - "homepage.group=Downloads (Arr)"
+      - "homepage.name=nzbget"
+      - "homepage.icon=sh-nzbget"
