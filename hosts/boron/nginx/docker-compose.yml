@@ -1,0 +1,14 @@
+services:
+  nginx:
+    container_name: nginx
+    image: jc21/nginx-proxy-manager:2.17.1
+    extends:
+      file: ../common.yml
+      service: common
+    ports:
+      - "${BORON_IP}:80:80" # Public HTTP Port (LAN IP only so Tailscale Serve can use :443 on tailnet IP)
+      - "${BORON_IP}:443:443" # Public HTTPS Port
+      - "${BORON_IP}:81:81" # Admin Web Port (LAN/Tailscale subnet only)
+    volumes:
+      - ./data:/data
+      - ./letsencrypt:/etc/letsencrypt
