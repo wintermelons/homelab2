@@ -1,0 +1,50 @@
+services:
+  frigate:
+    container_name: frigate
+    image: ghcr.io/blakeblackshear/frigate:0.16.3
+    # This may not be necessary for all setups
+    privileged: true
+    restart: unless-stopped
+
+    # Allow enough time to shut down the various services
+    stop_grace_period: 60s
+
+    # Shared memory size, see online documentation for estimate.
+    shm_size: "2048mb"
+    devices:
+      # For intel hwaccel, needs to be updated for your hardware
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /mnt/nvr_cache/config:/config
+      - /mnt/nvr_storage:/media/frigate
+      # Optional: 2GB of memory, reduces SSD/SD Card wear
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 2000000000
+    ports:
+      - "8971:8971"
+      # - "5000:5000" # Internal unauthenticated access. Expose carefully.
+      - "8554:8554" # RTSP feeds
+      - "8555:8555/tcp" # WebRTC over tcp
+      - "8555:8555/udp" # WebRTC over udp
+    extra_hosts:
+      - "reolink:${FRIGATE_CAM_LAN_1_IP}"
+      - "amcrest-wifi:${FRIGATE_CAM_LAN_2_IP}"
+    environment:
+      FRIGATE_GENAI_API_KEY: "${FRIGATE_GENAI_API_KEY}"
+      FRIGATE_CAM_POE_1_IP: "${FRIGATE_CAM_POE_1_IP}"
+      FRIGATE_CAM_POE_2_IP: "${FRIGATE_CAM_POE_2_IP}"
+      FRIGATE_CAM_POE_3_IP: "${FRIGATE_CAM_POE_3_IP}"
+      FRIGATE_CAM_POE_USER: "${FRIGATE_CAM_POE_USER}"
+      FRIGATE_CAM_POE_PASS: "${FRIGATE_CAM_POE_PASS}"
+      FRIGATE_CAM_LAN_1_IP: "${FRIGATE_CAM_LAN_1_IP}"
+      FRIGATE_CAM_LAN_1_USER: "${FRIGATE_CAM_LAN_1_USER}"
+      FRIGATE_CAM_LAN_1_PASS: "${FRIGATE_CAM_LAN_1_PASS}"
+      FRIGATE_CAM_LAN_2_IP: "${FRIGATE_CAM_LAN_2_IP}"
+      FRIGATE_CAM_LAN_2_RTSP_USER: "${FRIGATE_CAM_LAN_2_RTSP_USER}"
+      FRIGATE_CAM_LAN_2_ONVIF_USER: "${FRIGATE_CAM_LAN_2_ONVIF_USER}"
+      FRIGATE_CAM_LAN_2_PASS: "${FRIGATE_CAM_LAN_2_PASS}"
+      # Might be needed in the future, if this node serves multiple exposed containers.
+      # FRIGATE_BASE_PATH: "/frigate"

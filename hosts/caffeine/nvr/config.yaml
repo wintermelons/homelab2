@@ -1,0 +1,230 @@
+auth:
+  # Set to true if password was forgotten.
+  # Restarting the container will print a new admin password in logs.
+  reset_admin_password: false
+
+  failed_login_rate_limit: 1/second;5/minute;20/hour
+  session_length: 604800
+  refresh_time: 345600
+
+tls:
+  # Disable HTTPS on :8971.
+  # We will use Tailscale to handle TLS.
+  enabled: false
+
+mqtt:
+  enabled: false
+
+ffmpeg:
+  hwaccel_args: preset-vaapi
+
+record:
+  enabled: true
+  retain:
+    days: 30
+    mode: all
+  alerts:
+    retain:
+      days: 30
+      mode: motion
+  detections:
+    retain:
+      days: 30
+      mode: motion
+
+review:
+  alerts:
+    labels: []
+  detections:
+    labels:
+      - cat
+
+detectors:
+  ov_0:
+    type: openvino
+    device: GPU
+
+# Simple model included in frigate container.
+# model:
+#   width: 300
+#   height: 300
+#   input_tensor: nhwc
+#   input_pixel_format: bgr
+#   path: /openvino-model/ssdlite_mobilenet_v2.xml
+#   labelmap_path: /openvino-model/coco_91cl_bkgr.txt
+
+# YOLO-NAS, created from https://docs.frigate.video/configuration/object_detectors/#downloading-yolo-nas-model
+# model:
+#   model_type: yolonas
+#   width: 320 # <--- should match whatever was set in notebook
+#   height: 320 # <--- should match whatever was set in notebook
+#   input_tensor: nchw
+#   input_pixel_format: bgr
+#   path: /config/model_cache/yolo_nas_s.onnx
+#   labelmap_path: /labelmap/coco-80.txt
+
+# YOLOv9, obtained from https://docs.frigate.video/configuration/object_detectors/#yolov9
+model:
+  model_type: yolo-generic
+  width: 320
+  height: 320
+  input_tensor: nchw
+  input_dtype: float
+  path: /config/model_cache/yolov9-t-320.onnx
+  labelmap_path: /labelmap/coco-80.txt
+
+genai:
+  enabled: False
+  provider: gemini
+  api_key: "{FRIGATE_GENAI_API_KEY}"
+  model: gemini-2.5-flash
+  prompt: >
+    These are security camera photos, I'm only interested in the moving object.
+    Keep the description concise and objective.
+    Do not assume or speculate.
+    No markdown, only text.
+
+objects:
+  track:
+    - person
+    - cat
+
+snapshots:
+  enabled: true
+
+go2rtc:
+  streams:
+    macchiato:
+      - "rtsp://{FRIGATE_CAM_POE_USER}:{FRIGATE_CAM_POE_PASS}@{FRIGATE_CAM_POE_1_IP}:554/cam/realmonitor?channel=1&subtype=0"
+    macchiato_sub:
+      - "rtsp://{FRIGATE_CAM_POE_USER}:{FRIGATE_CAM_POE_PASS}@{FRIGATE_CAM_POE_1_IP}:554/cam/realmonitor?channel=1&subtype=2"
+
+    cappuccino:
+      - "rtsp://{FRIGATE_CAM_POE_USER}:{FRIGATE_CAM_POE_PASS}@{FRIGATE_CAM_POE_2_IP}:554/cam/realmonitor?channel=1&subtype=0"
+    cappuccino_sub:
+      - "rtsp://{FRIGATE_CAM_POE_USER}:{FRIGATE_CAM_POE_PASS}@{FRIGATE_CAM_POE_2_IP}:554/cam/realmonitor?channel=1&subtype=2"
+
+    americano:
+      - "rtsp://{FRIGATE_CAM_POE_USER}:{FRIGATE_CAM_POE_PASS}@{FRIGATE_CAM_POE_3_IP}:554/cam/realmonitor?channel=1&subtype=0"
+    americano_sub:
+      - "rtsp://{FRIGATE_CAM_POE_USER}:{FRIGATE_CAM_POE_PASS}@{FRIGATE_CAM_POE_3_IP}:554/cam/realmonitor?channel=1&subtype=2"
+
+    # This higher-end camera supports HTTP-FLV, which provides a better reliable stream than
+    # RTSP for Reolink cameras (this is due to their implementation of RTSP, rather than
+    # the protocol itself).
+    reolink:
+      - "ffmpeg:http://{FRIGATE_CAM_LAN_1_IP}/flv?port=1935&app=bcs&stream=channel0_main.bcs&user={FRIGATE_CAM_LAN_1_USER}&password={FRIGATE_CAM_LAN_1_PASS}#video=copy#audio=copy#audio=opus"
+    reolink_sub:
+      - "ffmpeg:http://{FRIGATE_CAM_LAN_1_IP}/flv?port=1935&app=bcs&stream=channel0_ext.bcs&user={FRIGATE_CAM_LAN_1_USER}&password={FRIGATE_CAM_LAN_1_PASS}"
+
+    amcrest_wifi:
+      - "rtsp://{FRIGATE_CAM_LAN_2_RTSP_USER}:{FRIGATE_CAM_LAN_2_PASS}@{FRIGATE_CAM_LAN_2_IP}:554/cam/realmonitor?channel=1&subtype=0"
+    amcrest_wifi_sub:
+      - "rtsp://{FRIGATE_CAM_LAN_2_RTSP_USER}:{FRIGATE_CAM_LAN_2_PASS}@{FRIGATE_CAM_LAN_2_IP}:554/cam/realmonitor?channel=1&subtype=1"
+
+cameras:
+  macchiato:
+    enabled: true
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/macchiato
+          roles:
+            - record
+        - path: rtsp://127.0.0.1:8554/macchiato_sub
+          roles:
+            - detect
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+      fps: 5
+    record:
+      enabled: true
+
+  cappuccino:
+    enabled: true
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/cappuccino
+          roles:
+            - record
+        - path: rtsp://127.0.0.1:8554/cappuccino_sub
+          roles:
+            - detect
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+      fps: 5
+    record:
+      enabled: true
+
+  americano:
+    enabled: true
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/americano
+          roles:
+            - record
+        - path: rtsp://127.0.0.1:8554/americano_sub
+          roles:
+            - detect
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+      fps: 5
+    record:
+      enabled: true
+
+  reolink:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/reolink
+          input_args: preset-rtsp-restream
+          roles:
+            - record
+        - path: rtsp://127.0.0.1:8554/reolink_sub
+          input_args: preset-rtsp-restream
+          roles:
+            - detect
+    onvif:
+      host: reolink
+      port: 8000
+      user: "{FRIGATE_CAM_LAN_1_USER}"
+      password: "{FRIGATE_CAM_LAN_1_PASS}"
+    detect:
+      enabled: true
+      width: 640
+      height: 360
+      fps: 4
+    record:
+      enabled: true
+
+  amcrest_wifi:
+    enabled: true
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/amcrest_wifi
+          roles:
+            - record
+        - path: rtsp://127.0.0.1:8554/amcrest_wifi_sub
+          roles:
+            - detect
+    onvif:
+      host: amcrest-wifi
+      port: 80
+      user: "{FRIGATE_CAM_LAN_2_ONVIF_USER}"
+      password: "{FRIGATE_CAM_LAN_2_PASS}"
+      tls_insecure: false
+      ignore_time_mismatch: true
+    detect:
+      enabled: true
+      width: 640
+      height: 480
+      fps: 5
+    record:
+      enabled: true
+
+version: 0.16-0
+camera_groups: {}
