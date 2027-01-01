@@ -1,5 +1,5 @@
 # Homelab Public Topology & Container Inventory
-# Last updated: 2026-12-31
+# Last updated: 2027-01-01
 # Public declarative fleet inventory. All private IPs, domains, tailnet names,
 # MAC addresses, and credentials live in secrets.sops.yaml and are
 # referenced here via secret_ref / *_ref pointers.
@@ -162,8 +162,8 @@ public_ingress:
         ttl: 300
     notes: >
       Updates only the DDNS A record (leaving jellyfin/valheim CNAMEs untouched).
-      Migrating from timothyjmiller/cloudflare-ddns:2.3.1 to pinned favonia/cloudflare-ddns
-      in Phase 2 with IP6_PROVIDER=none, TTL=300, PROXIED=false (token requires
+      Runs pinned favonia/cloudflare-ddns:1.18.0 (.env-driven, non-host network)
+      with IP6_PROVIDER=none, TTL=300, PROXIED=false (token requires
       Zone:Zone:Read + Zone:DNS:Edit).
   reverse_proxy:
     service: nginx-proxy-manager
@@ -293,10 +293,11 @@ monitoring:
         secret_ref: monitoring.healthchecks_watchdog_url
     render_script:
       path: ~/monitoring/alertmanager/render-alertmanager.py
-      status: retires_in_phase_2
+      status: retired
       notes: >
-        Retires in Phase 2 when Alertmanager switches to native webhook_url_file /
-        url_file mounted via Docker Compose secrets (uid=1000, gid=1000, mode=0400).
+        Retired 2027-01-01 in Phase 2 cutover; Alertmanager now uses static
+        alertmanager.yml with native webhook_url_file / url_file mounted via
+        Docker Compose secrets (uid=1000, gid=1000, mode=0400).
   wan_exposure: none # LAN / Tailscale subnet route only
 
 hosts:
@@ -368,12 +369,14 @@ hosts:
             status checks on services). LAN/Tailscale-only (Tailscale Serve HTTPS on boron
             and http://boron:3000). No dockerproxy container is used on any host.
         - name: cloudflare-ddns
-          image: timothyjmiller/cloudflare-ddns:2.3.1
+          image: favonia/cloudflare-ddns:1.18.0
           compose_dir: ~/cloudflare-ddns
-          network_mode: host
-          volumes:
-            - ~/cloudflare-ddns/config.json:/config.json
-          notes: "Migrates to pinned favonia/cloudflare-ddns (.env-driven, non-host network) in Phase 2."
+          env_file: ~/cloudflare-ddns/.env
+          environment:
+            - IP6_PROVIDER=none
+            - TTL=300
+            - PROXIED=false
+          notes: "Non-host bridge network, read-only rootfs, user 1000:1000, cap_drop ALL, .env-driven (legacy config.json deleted 2027-01-01)."
         - name: prometheus
           image: prom/prometheus:v3.17.0
           compose_dir: ~/monitoring
