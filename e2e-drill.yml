@@ -2,16 +2,19 @@
 # Full-cycle E2E drill (causes brief planned service downtime!).
 #
 # Proves end-to-end that:
-#   1. Deleting every .env & /etc/alloy/alloy.env across all 5 hosts and running
-#      the real deploy.yml regenerates every file byte-for-byte identically (SHA-256 + 0600).
-#   2. Every .env-consuming container and Alloy daemon cold-launches cleanly from
+#   1. Moving every .env & /etc/alloy/alloy.env aside to a mode-0600 sibling
+#      backup (.e2e-backup) and running the real deploy.yml regenerates every
+#      file byte-for-byte identically (SHA-256 + 0600).
+#   2. Backups are only cleaned up after all 12/12 checksums match — if
+#      anything fails or drifts, originals remain intact for diffing/rollback.
+#   3. Every .env-consuming container and Alloy daemon cold-launches cleanly from
 #      the freshly regenerated env files and passes live fleet health checks.
 #
 # Usage:
 #   ansible-playbook e2e-drill.yml -e confirm_downtime=true
 #   ansible-playbook e2e-drill.yml -e confirm_downtime=true -e force=true  # override Valheim guard
 
-- name: "E2E Drill [1/4]: Safety gates, snapshot checksums, and wipe env files"
+- name: "E2E Drill [1/4]: Safety gates, snapshot checksums, and move env files to .e2e-backup"
   hosts: all
   gather_facts: false
   vars:
@@ -122,14 +125,28 @@
       changed_when: false
       when: "'monitored' in group_names"
 
-    - name: Wipe all live .env and /etc/alloy/alloy.env files
-      become: "{{ item.sudo }}"
-      ansible.builtin.file:
-        path: "{{ item.path }}"
-        state: absent
-      loop: "{{ host_env_files[inventory_hostname] }}"
+    - name: Ensure no leftover .e2e-backup files exist before starting
+      become: "{{ item.item.sudo }}"
+      ansible.builtin.stat:
+        path: "{{ item.stat.path }}.e2e-backup"
+      loop: "{{ env_before.results }}"
       loop_control:
-        label: "{{ item.path }}"
+        label: "{{ item.stat.path }}.e2e-backup"
+      register: backup_precheck
+      failed_when: backup_precheck.stat.exists
+
+    - name: Move live .env and /etc/alloy/alloy.env aside to .e2e-backup (preserves 0600 & owner)
+      become: "{{ item.item.sudo }}"
+      ansible.builtin.command:
+        argv:
+          - mv
+          - --
+          - "{{ item.stat.path }}"
+          - "{{ item.stat.path }}.e2e-backup"
+      loop: "{{ env_before.results }}"
+      loop_control:
+        label: "{{ item.stat.path }} -> {{ item.stat.path }}.e2e-backup"
+      changed_when: true
 
 # ---------------------------------------------------------------------------
 # Run the real deploy.yml unmodified to regenerate all env files & run handlers
@@ -175,12 +192,23 @@
           - item.1.stat.exists
           - item.1.stat.mode == '0600'
           - item.1.stat.checksum == item.0.stat.checksum
-        fail_msg: "Env mismatch on {{ item.0.item.path }}!"
+        fail_msg: >-
+          Env mismatch on {{ item.0.item.path }}! Original preserved at {{ item.0.item.path }}.e2e-backup
+          for diffing/rollback.
         success_msg: "Exact SHA-256 & 0600 match: {{ item.0.item.path }}"
         quiet: true
       loop: "{{ env_before.results | zip(env_after.results) | list }}"
       loop_control:
         label: "{{ item.0.item.path }}"
+
+    - name: Clean up .e2e-backup files now that all env checksums matched
+      become: "{{ item.item.sudo }}"
+      ansible.builtin.file:
+        path: "{{ item.item.path }}.e2e-backup"
+        state: absent
+      loop: "{{ env_before.results }}"
+      loop_control:
+        label: "{{ item.item.path }}.e2e-backup"
 
     - name: Force-recreate remaining env-consuming containers from fresh .env files
       ansible.builtin.command: "docker compose up -d --no-deps --force-recreate {{ item.services | join(' ') }}"
