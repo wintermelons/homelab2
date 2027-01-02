@@ -4,10 +4,15 @@ all:
   hosts:
     boron:
       ansible_connection: local
-    chlorine: {}
-    fluorine: {}
-    titanium: {}
-    caffeine: {}
+      compose_dirs: [~/cloudflare-ddns, ~/homepage, ~/nginx, ~/monitoring]
+    chlorine:
+      compose_dirs: [~/arr, ~/jellyfin, ~/monitoring]
+    fluorine:
+      compose_dirs: [~/valheim, ~/monitoring]
+    titanium:
+      compose_dirs: []
+    caffeine:
+      compose_dirs: [~/nvr]
 
   children:
     monitored:

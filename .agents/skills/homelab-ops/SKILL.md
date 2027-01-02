@@ -99,9 +99,12 @@ mode `600`, strictly outside the repo).
    - For `caffeine`'s interactive-sudo system file (`/etc/modprobe.d/disable-uas.conf`),
      run `ansible-playbook deploy.yml --limit caffeine --tags caffeine-system -K`.
 3. **Verify live health** before committing or closing out:
-   - Confirm `24/24` Prometheus targets `UP`, only `Watchdog` active in
-     Alertmanager, and affected services (Jellyfin, Valheim, Frigate, tailnet
-     Homepage, etc.) healthy.
+   ```bash
+   cd ~/homelab && ansible-playbook deploy.yml --tags verify
+   ```
+   - Validates all Alloy configs, all 10 Docker Compose stacks, `promtool`,
+     `amtool`, `24/24` Prometheus targets `UP`, only `Watchdog` active in
+     Alertmanager, and live HTTP health of Homepage, Jellyfin, Valheim, and Frigate.
 4. **Rollback if live verification fails**:
    - Uncommitted change:
      ```bash

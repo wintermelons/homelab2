@@ -13,7 +13,7 @@ Declarative GitOps repository (`wintermelons/homelab2`) for a 5-host Linux homel
 5. **Test, validate, and deploy safely**:
    - Run `python3 -m unittest discover -s tests` after modifying anything under `scripts/`.
    - Deploy with `ansible-playbook deploy.yml --check --diff` first, then `ansible-playbook deploy.yml` (pass `--limit <host>` / `--tags <svc>` to narrow scope; respects the `fluorine` Valheim active-player guard unless `-e force=true`).
-   - Verify live service health before committing or closing out.
+   - Verify live service health via `ansible-playbook deploy.yml --tags verify` before committing or closing out.
 6. **Never bypass Git hooks**: Tracked `.githooks/` (`scripts/check-leaks.py` + `gitleaks`) must run on every commit and push—never pass `--no-verify`. Append the Git trailer `Assisted-by: Antigravity` (preceded by a blank line) to agent-driven commit messages.
 
 ## Full Operational Workflow

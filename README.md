@@ -62,6 +62,7 @@ sops secrets.sops.yaml                                      # Interactive SOPS e
 ```bash
 ansible-playbook deploy.yml --check --diff                  # Fleet-wide read-only drift check
 ansible-playbook deploy.yml --limit boron --tags monitoring # Apply a single host/service
+ansible-playbook deploy.yml --tags verify                   # Validate configs + live fleet health
 ansible-playbook deploy.yml --limit fluorine -e force=true  # Override Valheim active-player guard
 ansible-playbook deploy.yml --limit caffeine --tags caffeine-system -K  # Interactive sudo target
 ```

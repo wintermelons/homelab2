@@ -54,7 +54,7 @@
         owner: root
         group: root
         mode: "0644"
-        validate: "HOSTNAME={{ inventory_hostname }} LOKI_URL=http://127.0.0.1:3100/loki/api/v1/push alloy validate %s"
+        validate: "env HOSTNAME={{ inventory_hostname }} LOKI_URL=http://127.0.0.1:3100/loki/api/v1/push alloy validate %s"
       notify: Reload alloy
 
     - name: Sync alloy systemd env drop-in
@@ -603,8 +603,8 @@
     - name: Abort if Valheim players are online
       ansible.builtin.assert:
         that:
-          - (valheim_status.json.player_count | int) == 0
-        fail_msg: "Aborting Valheim restart: {{ valheim_status.json.player_count }} player(s) online (pass -e force=true to override)"
+          - ((valheim_status.content | from_json).player_count | int) == 0
+        fail_msg: "Aborting Valheim restart: {{ (valheim_status.content | from_json).player_count }} player(s) online (pass -e force=true to override)"
       listen: Check Valheim active players
       when: not (force | default(false) | bool)
 
@@ -693,3 +693,95 @@
     - name: Warn caffeine manual reboot
       ansible.builtin.debug:
         msg: "ACTION REQUIRED on caffeine: run 'sudo update-initramfs -u' and reboot."
+
+# ---------------------------------------------------------------------------
+# Post-deploy / on-demand verification: ansible-playbook deploy.yml --tags verify
+# ---------------------------------------------------------------------------
+- name: Verify fleet configs (Alloy & Docker Compose)
+  hosts: all
+  gather_facts: false
+  tags: [never, verify]
+  tasks:
+    - name: Validate live /etc/alloy/config.alloy
+      become: true
+      ansible.builtin.command: >-
+        env HOSTNAME={{ inventory_hostname }}
+        LOKI_URL=http://127.0.0.1:3100/loki/api/v1/push
+        alloy validate /etc/alloy/config.alloy
+      changed_when: false
+      when: "'monitored' in group_names"
+
+    - name: Validate Docker Compose stacks
+      ansible.builtin.command: docker compose config --quiet
+      args: { chdir: "{{ item }}" }
+      loop: "{{ compose_dirs }}"
+      changed_when: false
+
+- name: Verify monitoring & live service health
+  hosts: boron
+  gather_facts: false
+  tags: [never, verify]
+  tasks:
+    - name: Validate Prometheus config via promtool
+      ansible.builtin.command: docker exec prometheus promtool check config /etc/prometheus/prometheus.yml
+      changed_when: false
+
+    - name: Validate Alertmanager config via amtool
+      ansible.builtin.command: docker exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
+      changed_when: false
+
+    - name: Query Prometheus active targets
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9090/api/v1/targets
+        return_content: true
+      register: prom_targets
+
+    - name: Assert all Prometheus targets are UP
+      ansible.builtin.assert:
+        that:
+          - (prom_targets.json.data.activeTargets | length) > 0
+          - (prom_targets.json.data.activeTargets | selectattr('health', 'ne', 'up') | list | length) == 0
+        fail_msg: >-
+          Down Prometheus targets:
+          {{ prom_targets.json.data.activeTargets | selectattr('health', 'ne', 'up') | map(attribute='labels') | list }}
+        success_msg: "All {{ prom_targets.json.data.activeTargets | length }} Prometheus targets are UP"
+
+    - name: Query Alertmanager active alerts
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9093/api/v2/alerts
+        return_content: true
+      register: am_alerts
+
+    - name: Assert only Watchdog alert is active
+      ansible.builtin.assert:
+        that:
+          - (am_alerts.json | map(attribute='labels.alertname') | list) == ['Watchdog']
+        fail_msg: "Unexpected active alerts: {{ am_alerts.json | map(attribute='labels.alertname') | list }}"
+        success_msg: "Alertmanager healthy (only Watchdog active)"
+
+    - name: Check Homepage, Jellyfin, and Frigate HTTP health
+      ansible.builtin.uri:
+        url: "{{ item.url }}"
+        status_code: 200
+        timeout: 5
+      loop:
+        - { name: homepage, url: "http://127.0.0.1:3000/" }
+        - { name: jellyfin, url: "http://{{ secrets.hosts.chlorine.lan_ip }}:8096/health" }
+        - { name: frigate, url: "http://{{ secrets.hosts.caffeine.lan_ip }}:8971/" }
+      no_log: true
+
+    - name: Check Valheim status endpoint & player_count schema
+      ansible.builtin.uri:
+        url: "http://{{ secrets.hosts.fluorine.lan_ip }}:8080/status.json"
+        return_content: true
+        status_code: 200
+        timeout: 5
+      register: valheim_verify
+      no_log: true
+
+    - name: Assert Valheim status JSON has valid player_count
+      ansible.builtin.assert:
+        that:
+          - "'player_count' in (valheim_verify.content | from_json)"
+          - ((valheim_verify.content | from_json).player_count | int) >= 0
+        success_msg: "Valheim healthy (player_count={{ (valheim_verify.content | from_json).player_count }})"
