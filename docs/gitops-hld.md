@@ -111,7 +111,9 @@ Verified across the fleet's Docker Compose versions (`boron` `2.40.3`, `caffeine
 │   └── monitoring-hld.md              # Monitoring, logging & alerting HLD
 ├── topology.yaml                      # Public fleet inventory (100% non-secret ops metadata + secret_ref pointers)
 ├── secrets.sops.yaml                  # Encrypted KV vault (plaintext keys, AES256-GCM encrypted values)
-├── deploy-manifest.yaml               # Declarative map of explicit files, .env specs, sudo/owner/mode, & on_change actions
+├── ansible.cfg                        # Ansible defaults & SSH pipelining config
+├── inventory.yml                      # Ansible fleet inventory (uses ~/.ssh/config host aliases; zero IPs)
+├── deploy.yml                         # Ansible fleet deployment playbook (community.sops + targeted handlers)
 ├── common/
 │   ├── docker/
 │   │   └── common.yml                 # Shared Docker Compose defaults (synced to ~/common.yml on boron & chlorine)
@@ -191,13 +193,11 @@ Verified across the fleet's Docker Compose versions (`boron` `2.40.3`, `caffeine
 │   └── titanium/
 │       └── README.md                  # Non-Docker host; inherits common systemd + config-host.alloy
 ├── scripts/
-│   ├── secret                         # Zero-stdout-friendly SOPS wrapper (keys, exists, get-ns, exec, set, get, edit)
-│   ├── deploy.py                      # Modes: --check/--dry-run, --validate, --apply (tmpfs staging, flock, reload matrix)
+│   ├── secret                         # Minimal zero-stdout SOPS wrapper (keys, get-ns, exec, set)
 │   └── check-leaks.py                 # Simple mechanical vault-aware leak scanner + fail-closed SOPS MAC audit
 └── tests/
     ├── test_check_leaks.py            # Unit tests: fail-closed SOPS audit, mechanical vault/MAC/%-encoding/denylist/self-scan, real .githooks
-    ├── test_deploy.py                 # Unit tests: tmpfs staging, !env_var SafeLoader, redacted diffs, reload matrix, Valheim player guard
-    └── test_secret.py                 # Unit tests: get-ns allowlist, exec env injection, stdin in-memory set (run via python3 -m unittest)
+    └── test_secret.py                 # Unit tests: keys, get-ns allowlist, exec env injection, stdin set (run via python3 -m unittest)
 ```
 
 ---
@@ -208,7 +208,7 @@ Verified across the fleet's Docker Compose versions (`boron` `2.40.3`, `caffeine
 - **Algorithm:** `age` (X25519 + ChaCha20-Poly1305) wrapping SOPS per-value `AES256_GCM` data keys.
 - **Public key (`age1...`):** Committed in `.sops.yaml` (safe to publish).
 - **Private key (`AGE-SECRET-KEY-1...`):** Stored strictly outside the repo in:
-  1. `boron`: `~/.config/sops/age/keys.txt` (mode `600`). `deploy.py` and `scripts/secret` run unprivileged (never under `sudo`) and explicitly pin `SOPS_AGE_KEY_FILE`, elevating only individual remote/local root file installs.
+  1. `boron`: `~/.config/sops/age/keys.txt` (mode `600`). Ansible (`deploy.yml`) and `scripts/secret` run unprivileged (never under `sudo`), elevating only individual root-owned file installs via `become: true`.
   2. Off-site recovery: saved in your password manager (plus an optional offline printed/QR copy in physical storage).
 - **Mandatory Phase 1 Backup Verification Gate:** Generate `~/.config/sops/age/keys.txt` (`chmod 600`) on `boron` **without ever printing or reading the private key into agent chat/stdout**; link the local file path directly to the operator so they can copy it into their password manager out-of-band. Before proceeding past Phase 1, the operator confirms backup (and when SSH/terminal access is available, verifies both public-key identity and round-trip decryption via silent prompt without touching disk or bash history):
   ```bash
@@ -242,43 +242,29 @@ Before retiring `~/homelab-topology.yaml`, public `topology.yaml` must capture a
 ### Zero-Stdout Agent-Friendly CLI (`scripts/secret`)
 To prevent plaintext secrets from entering LLM context, Antigravity transcripts (`transcript*.jsonl`), or `/proc/<pid>/cmdline`:
 - `./scripts/secret keys` — lists all key paths without decrypting values.
-- `./scripts/secret exists <dot.path>` — exits `0`/`1` to verify a key is populated without printing it.
 - `./scripts/secret get-ns <namespace>` — returns a non-credential namespace as JSON in one call, **enforcing a hardcoded allowlist (`network`, `hosts.*`)** so credential namespaces (`media`, `frigate`, `monitoring`, `router`, `cloudflare`) can never be dumped to stdout/transcripts (agents also use `~/.ssh/config` host aliases first so LAN IPs are rarely needed).
-- `./scripts/secret exec --env VAR=dot.path [...] -- <cmd ...>` — decrypts requested keys in memory and injects them directly into `<cmd>`'s child environment so raw credentials never touch stdout or transcripts.
+- `./scripts/secret exec -e VAR=dot.path [...] -- <cmd ...>` — decrypts requested keys in memory and injects them directly into `<cmd>`'s child environment so raw credentials never touch stdout or transcripts.
 - `./scripts/secret set <dot.path>` — reads the new value from stdin (never argv), mutates decrypted YAML **in memory**, and re-encrypts via `sops --encrypt /dev/stdin` (never shelling out to `sops --set`, which leaks values in process argv).
-- `./scripts/secret get <dot.path>` — restricted to explicit human/interactive debugging only.
-- `./scripts/secret edit` — interactive `sops secrets.sops.yaml` for human editing.
+- For manual human editing or ad-hoc inspection, run `sops secrets.sops.yaml` directly.
 
 ---
 
-## 6. Deploy Pipeline (`scripts/deploy.py` & `deploy-manifest.yaml`)
+## 6. Deployment (`deploy.yml` & `inventory.yml` via Ansible + `community.sops`)
 
-`deploy.py` reads `deploy-manifest.yaml` and runs in **three explicit modes** (eliminating the split-brain hazard of mutating live files without applying reloads):
+Fleet deployment uses standard **Ansible** (`ansible.cfg`, `inventory.yml`, `deploy.yml`) with the `community.sops` collection (replacing the original custom `scripts/deploy.py` and `deploy-manifest.yaml`):
 
 ```bash
-./scripts/deploy.py --host boron --service monitoring --check     # Strictly read-only redacted content diff (or --host all); exits non-zero on drift
-./scripts/deploy.py --host boron --service monitoring --validate  # Stage in tmpfs + run all validators; zero live writes
-./scripts/deploy.py --host boron --service monitoring --apply     # Lock -> validate -> atomic sync -> targeted reload/recreate
+ansible-playbook deploy.yml --check --diff                  # Fleet-wide read-only drift check
+ansible-playbook deploy.yml --limit boron --tags monitoring # Apply a single host/service
+ansible-playbook deploy.yml --limit fluorine -e force=true  # Override Valheim active-player guard
+ansible-playbook deploy.yml --limit caffeine --tags caffeine-system -K  # Interactive sudo target
 ```
 
-### Staging, Validation & Security Hardening
-- **Process Hygiene:** Calls `os.umask(0o077)` at startup, acquires an exclusive `flock` (`/run/user/$UID/homelab-deploy.lock`), verifies `/run/user/$UID` is a real `tmpfs` mount (failing closed rather than falling back to disk `/tmp`), creates staging via `tempfile.mkdtemp(dir=..., prefix="homelab-deploy-")`, and registers `SIGTERM`/`SIGINT` handlers + `finally:` cleanup.
-- **Tmpfs Validation Mirror (`--validate` & pre-`--apply`):** Stages each target stack's `common.yml`, Compose file, rendered `.env`, static configs, and inline config/template snippets inside tmpfs, then runs:
-  1. `docker compose config --quiet` (never prints resolved secrets to stdout; resolves both `../common.yml` and `.env`).
-  2. Custom PyYAML `SafeLoader` (registers `!env_var` constructor so `recyclarr.yml` parses cleanly) and `json.loads`.
-  3. Native `alloy validate` on `boron` (`alloy v1.23.0`) for both `config-docker.alloy` and `config-host.alloy`.
-  4. Containerized `promtool check config` (mounting staged `prometheus/` + `rules/` + `file_sd` YAML via the pinned Prometheus image) and `amtool check-config` (mounting staged `alertmanager.yml` + stub `/run/secrets/*` + rendered `grafana.tmpl` via the pinned Alertmanager image) — both invoked with **`--user "$(id -u):$(id -g)"`** (`1000:1000`) so the containers can read `umask 077` tmpfs files without weakening permissions.
-
-### Explicit Per-File Sync, Ownership & Reload Matrix
-- **No Blanket `rsync --delete`:** Almost every live target co-locates declarative configs next to stateful production data (`caffeine:/mnt/nvr_cache/config/frigate.db`, `caffeine:~/nvr/*.key` + ONNX models, `chlorine:~/arr/recyclarr/{state,repositories}`, `fluorine:~/valheim/config/bepinex/plugins/`, `boron:~/nginx/{data,letsencrypt}`, `boron:~/homepage/config/logs/`). `deploy-manifest.yaml` defaults to **explicit per-file sync** (including `boron/nginx/.env` with `BORON_IP` for `${BORON_IP}:80/443/81`), permitting `--delete` solely on pure config leaf directories (`prometheus/rules/`, `loki/rules/fake/`, `grafana/provisioning/dashboards/json/`).
-- **Ownership, `sudo`, and Non-Interactive Safety:** Each manifest entry declares `owner`, `mode`, and `sudo: true|false` (handling `/etc/*` AND `root:root`-owned `fluorine:~/valheim/config/bepinex/*.cfg`, creating missing parent dirs like `/etc/systemd/system/alloy.service.d` via `sudo -n install -d -m 0755`). Secret `.env` files sync with `--chmod=F600` (atomic temp + rename); `/etc/alloy/alloy.env` streams over SSH stdin into an atomic sibling temp file in `/etc/alloy/` (`umask 077`, `mktemp /etc/alloy/.alloy.env.XXXXXX`, `cat`, `chown root:root`, `chmod 0600`, `mv -f`, with error cleanup trap — portable across GNU and Ubuntu 26.04 uutils `coreutils`, zero `/tmp` persistence). All SSH calls pass `-o BatchMode=yes` and `sudo -n`, cleanly skipping/flagging root-owned files on `caffeine` (which requires interactive `sudo`) rather than hanging.
-- **Explicit Per-File `on_change` Reload Matrix:** Because `docker compose up -d` ignores bind-mounted config edits and Compose `v2.40.3` ignores rotated `secrets: environment:` / `configs: content:` values while containers are running, `deploy-manifest.yaml` binds every target file and `.env` to its exact apply action:
-  - `compose_up`: `docker compose up -d --remove-orphans --no-deps <svc>` (automatically adding **`--force-recreate`** when `.env` changes on stacks using `secrets: environment:` or `configs: content:`, e.g. `alertmanager`, `prometheus`, while `--no-deps` avoids recreating unrelated containers in multi-service stacks).
-  - `http_reload`: `POST :9090/-/reload` (Prometheus), `POST :9093/-/reload` (Alertmanager).
-  - `compose_restart`: `docker compose restart <svc>` (Blackbox Exporter — `:9115` is internal-only, Loki config, JSON-Exporter, Grafana `datasources.yml`, Frigate `config.yaml`).
-  - `systemd_reload` (`config-*.alloy` only) / `daemon_reload_and_restart` (`alloy-env.conf`, `alloy.env`, `node-textfile-collector.*`) / `sysctl` / `manual_reboot_required` (`caffeine` modprobe/GRUB).
-- **Service Ordering & Active-Player Guard:** On `chlorine`, `arr` always deploys before `monitoring` (creates external network `arr_default`). On `fluorine`, `deploy.py --apply` checks `http://<fluorine>:8080/status.json` and aborts a `valheim` restart if `player_count > 0` unless `--force` is passed.
-- **Redacted Content Diffs:** `--check` / `--dry-run` diffs by file content (ignoring BepInEx startup mtime churn) and masks any vault secret substring as `***REDACTED***`.
+### Key Properties
+- **In-Memory SOPS Decryption & Zero-Leak Diffs:** `community.sops.load_vars` decrypts `secrets.sops.yaml` in memory (`no_log: true`), and every `.env` / `/etc/alloy/alloy.env` `copy` task sets `mode: "0600"` and `no_log: true` so `--check --diff` reports drift accurately without printing credentials.
+- **No Blanket `--delete` on Stateful Directories:** Explicit file copies (and targeted `with_fileglob` for `homepage/config/*.yaml` and `bepinex/*.cfg`) protect co-located stateful data (`frigate.db`, ONNX models, `recyclarr/{state,repositories}`, `bepinex/plugins/`, NPM `data/`/`letsencrypt/`). `ansible.posix.synchronize` with `delete: true` (`checksum: true`, `times: false`) is used only on pure config leaf directories (`prometheus/rules/`, `loki/rules/fake/`, `grafana/provisioning/dashboards/json/`).
+- **Targeted Handlers & Live Validation:** Handlers only run when files actually change: `alloy validate %s` runs before installing `/etc/alloy/config.alloy`; `docker exec prometheus promtool check config` and `docker exec alertmanager amtool check-config` run immediately before `/-/reload`; `boron`'s monitoring `.env` change triggers `--force-recreate --no-deps alertmanager prometheus` for Compose `secrets: environment:` / `configs: content:`; and `fluorine`'s Valheim handler queries `:8080/status.json` and aborts if `player_count > 0` unless `-e force=true` is passed.
+- **Non-Interactive Fleet Safety:** `inventory.yml` relies on `~/.ssh/config` host aliases (zero IPs in Git) and `BatchMode=yes`. `caffeine`'s interactive-sudo system file (`/etc/modprobe.d/disable-uas.conf`) is tagged `[never, caffeine-system]` so unattended fleet runs never hang waiting for a password.
 
 ---
 
@@ -304,7 +290,7 @@ Once implemented, `~/.gemini/config/skills/homelab-ops/SKILL.md` (scrubbed of ha
 3. **Edit in Repo First (Declarative) vs. Out-of-Band (UI/Router):**
    - *Declarative configs:* Edit inside `~/homelab/` first (never edit only the live deployed copy and let Git drift).
    - *Out-of-band state (router LuCI rules, NPM UI proxy hosts, `*arr` UI settings):* Apply live → update `topology.yaml` / `secrets.sops.yaml` immediately → commit & push.
-4. **Test, Validate, Deploy & Verify:** Whenever modifying `scripts/`, run `python3 -m unittest discover -s tests` first. Then run `./scripts/deploy.py --host <host> --check`, apply with `--apply`, and verify live service health (`24/24` Prometheus targets UP, Valheim/Jellyfin/Frigate healthy). If an uncommitted change fails live verification, roll back cleanly via `git checkout -- <path> && ./scripts/deploy.py --host <host> --apply`.
+4. **Test, Diff, Deploy & Verify:** Whenever modifying `scripts/`, run `python3 -m unittest discover -s tests` first. Then run `ansible-playbook deploy.yml --limit <host> --check --diff`, apply with `ansible-playbook deploy.yml --limit <host>`, and verify live service health (`24/24` Prometheus targets UP, Valheim/Jellyfin/Frigate healthy). If an uncommitted change fails live verification, roll back cleanly via `git checkout -- <path> && ansible-playbook deploy.yml --limit <host>`.
 5. **Leak-Check, Commit & Push:**
    - Commit in `~/homelab/` (`.githooks/pre-commit` & `commit-msg` run automatically; commits are SSH-signed via `boron`'s dedicated automation signing key).
    - Append the Git trailer `Assisted-by: Antigravity` at the bottom of agent-driven commit messages (preceded by a blank line).
@@ -316,13 +302,13 @@ Once implemented, `~/.gemini/config/skills/homelab-ops/SKILL.md` (scrubbed of ha
 ## 9. Disaster Recovery, Rollback & Incident Runbooks
 
 ### 9.1 Rollback a Bad Config Change
-- **Before committing:** `git checkout -- hosts/<host>/... && ./scripts/deploy.py --host <host> --apply`
+- **Before committing:** `git checkout -- hosts/<host>/... && ansible-playbook deploy.yml --limit <host>`
 - **After committing:**
   ```bash
   cd ~/homelab
   git log --oneline -n 10
   git revert <bad-commit-sha>          # Reverts config + pinned image tags atomically
-  ./scripts/deploy.py --host <host> --apply
+  ansible-playbook deploy.yml --limit <host>
   git push origin main
   ```
 - **Secret-Rotation Revert Warning:** **Never** blindly `git revert` a commit that rotated an external credential (Cloudflare token, Discord webhook, Healthchecks URL, router/app API key) — doing so puts a revoked credential back into `secrets.sops.yaml`. Revert only the config file hunks (`git checkout <good-sha> -- hosts/...`) or rotate forward. Also note Grafana applies `GF_SECURITY_ADMIN_PASSWORD` only on initial DB creation; password changes on an existing DB require `grafana cli admin reset-admin-password`.
@@ -332,21 +318,21 @@ Because `wintermelons/homelab2` is **public**, `secrets.sops.yaml` is publicly s
 1. **Treat every exposed credential as immediately burned** — if `~/.config/sops/age/keys.txt` is compromised, that means **every secret ever committed in any revision of `secrets.sops.yaml`**.
 2. **Revoke & rotate upstream immediately** (prioritized by blast radius): `cloudflare.api_token`, `boron` GitHub deploy key & SSH signing key, `router.admin_password`, `frigate.genai_api_key`, `discord_alerts_webhook` & `healthchecks_watchdog_url`, `grafana_admin_password`, `*arr`/Jellyfin/NZBGet/Frigate credentials, `valheim.server_pass`, and fleet SSH keys (`~/.ssh/id_ed25519`).
 3. **Rotate the `age` keypair:** Generate a new `age` key, update `.sops.yaml`, temporarily keep **both** old and new private keys in `~/.config/sops/age/keys.txt` while running `sops updatekeys secrets.sops.yaml`, immediately remove the old key, back up and round-trip verify the new key in your password manager, and update every rotated credential in `secrets.sops.yaml`.
-4. **Deploy & audit:** Run `./scripts/deploy.py --host all --apply`, push updated vault, and audit GitHub/Cloudflare/NPM/router logs.
+4. **Deploy & audit:** Run `ansible-playbook deploy.yml`, push updated vault, and audit GitHub/Cloudflare/NPM/router logs.
 
 ### 9.3 Rebuild `boron` Alone (Single-Host Failure While Fleet Stays Live)
 1. Provision fresh Ubuntu host on `boron` (primary admin user `david`, UID `1000`, `NOPASSWD` sudo, `America/Los_Angeles`). If replacing hardware (new NIC MAC), update the router's `boron` DHCP reservation to the new MAC first (required so `${BORON_IP}:80/443/81` binds cleanly in NPM) and update `hosts.boron.mac` in the vault. Restore `age` key to `~/.config/sops/age/keys.txt` (`chmod 600`) and clone `https://github.com/wintermelons/homelab2.git ~/homelab`.
 2. Set up `boron`'s OS environment directly from `topology.yaml` and `hosts/boron/system/` (human or agent): install Docker/Compose, `age` (`1.2.1-1build1` via APT), pinned **`sops v3.13.3`** binary from GitHub Releases (binary SHA-256 `e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b`; verify via `sops-v3.13.3.checksums.sigstore.json` / Rekor; pass `--disable-version-check` or `SOPS_DISABLE_VERSION_CHECK=true` on `sops --version` in scripts/tests), pinned **`gitleaks v8.30.1`** binary from GitHub Releases (tarball SHA-256 `551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`, binary SHA-256 `88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509` — **do NOT install Ubuntu APT's stale `gitleaks 8.16.0-1build2`**, which lacks `gitleaks git` / `--platform`), `prometheus-node-exporter`, `smartmontools`, `alloy` (+ `adm`/`systemd-journal`/`docker` groups), `tailscale`, `python3-yaml`, and `rsync`; mask sleep targets; apply `/etc/sysctl.d/99-tailscale.conf` (`ip_forward=1`); run `git config core.hooksPath .githooks`; and ensure `monitoring_alertmanager_data` is owned `1000:1000` (or use host bind mount `./alertmanager/data`).
 3. Delete the dead `boron` node in the Tailscale Admin Console (preventing a `boron-1` hostname collision against `HOMEPAGE_ALLOWED_HOSTS`), then join Tailscale (`tailscale up --advertise-routes=<lan_subnet>`, disable key expiry, approve route, and enable `tailscale serve --bg http://127.0.0.1:3000`).
 4. Generate new `boron` SSH keypair and distribute to live `chlorine`/`fluorine`/`caffeine`/`titanium` (`~/.ssh/authorized_keys` + `~/.ssh/config`). Revoke old `boron` GitHub Deploy Key & Signing Key, register fresh keys, and switch remote to SSH.
-5. Restore `boron` stateful backups (NPM `data/` + `letsencrypt/`, Grafana/Prometheus/Loki data, and local ops docs once off-host backups exist), then run `./scripts/deploy.py --host boron --apply` (do **not** touch healthy remote hosts until `deploy.py --host all --check` is reviewed).
+5. Restore `boron` stateful backups (NPM `data/` + `letsencrypt/`, Grafana/Prometheus/Loki data, and local ops docs once off-host backups exist), then run `ansible-playbook deploy.yml --limit boron` (do **not** touch healthy remote hosts until `ansible-playbook deploy.yml --check --diff` is reviewed).
 
 ### 9.4 Full Rebuild After Losing All Servers
 1. Provision fresh Ubuntu hosts (primary admin user `david`, UID `1000`, `NOPASSWD` sudo, `America/Los_Angeles`, SSH keys + `~/.ssh/config`, and router DHCP reservations / port forwards per `topology.yaml`).
 2. Restore the single `age` private key from your password manager to `boron:~/.config/sops/age/keys.txt` (`chmod 600`), clone `wintermelons/homelab2` to `~/homelab` (`git config core.hooksPath .githooks`), and have an agent (or operator) provision each host's OS packages, APT repos, `age` (`1.2.1` via APT), pinned **`sops v3.13.3`** (SHA-256 `e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b`, Sigstore-verified), pinned **`gitleaks v8.30.1`** (tarball SHA-256 `551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`, binary SHA-256 `88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509` — **not** Ubuntu APT's stale `8.16.0`), Alloy groups, `boron` sleep masking + `ip_forward=1`, and `monitoring_alertmanager_data` UID `1000` ownership referencing `topology.yaml` and `hosts/<host>/system/`.
 3. Apply host-specific storage/kernel configs documented in Git: `caffeine` Netplan dual-NIC (`eth_router`/`eth_poe`), `/etc/fstab` XFS mounts (`/mnt/nvr_cache`, `/mnt/nvr_storage`), GRUB cmdline + `update-grub` + `update-initramfs -u` + reboot; `chlorine` `/hdd` fstab mount.
 4. Restore stateful app data from off-site encrypted backups (NPM SQLite/certs, `*arr`/Jellyfin/Frigate DBs & ONNX models, Valheim worlds). *(If rebuilding bare without state backups, note fresh `*arr`/Jellyfin instances auto-generate new API keys that must be synced back into `secrets.sops.yaml`, and Jellyfin `config-notes.md` settings must be re-applied.)*
-5. Run `./scripts/deploy.py --host <host> --apply` for each host (`chlorine` deploys `arr` before `monitoring`; on `fluorine`, also run `sudo python3 ~/valheim/install-mods.py` to fetch BepInEx mod DLLs), then enable `boron` & `caffeine` `tailscale serve`. *(If an older pinned digest/commit tag such as `nzbget-exporter@sha256:...` or `valheim-server:sha-...` is ever pruned upstream during a distant DR rebuild, bump to the latest verified tag and re-validate.)*
+5. Run `ansible-playbook deploy.yml` for the fleet (`chlorine` deploys `arr` before `monitoring`; on `fluorine`, also run `sudo python3 ~/valheim/install-mods.py` to fetch BepInEx mod DLLs), then enable `boron` & `caffeine` `tailscale serve`. *(If an older pinned digest/commit tag such as `nzbget-exporter@sha256:...` or `valheim-server:sha-...` is ever pruned upstream during a distant DR rebuild, bump to the latest verified tag and re-validate.)*
 
 ---
 

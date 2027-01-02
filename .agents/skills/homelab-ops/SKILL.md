@@ -4,11 +4,12 @@ description: >-
   Use whenever working on, inspecting, migrating, troubleshooting, or discussing
   the homelab infrastructure, hosts (boron, chlorine, caffeine, fluorine,
   titanium), router (TP-Link Archer AX55), Tailscale subnet routing, Cloudflare
-  DNS/DDNS, GitOps repo (~/homelab), SOPS/age secrets, monitoring (Prometheus,
-  Alertmanager, Loki, Grafana, Alloy), or Docker services (nginx / Nginx Proxy
-  Manager, homepage, cloudflare-ddns, jellyfin, radarr, sonarr, bazarr, prowlarr,
-  nzbget, recyclarr, valheim, frigate). Ensures agents follow the GitOps workflow,
-  use zero-stdout secret access, and deploy, validate, and commit safely.
+  DNS/DDNS, GitOps repo (~/homelab), SOPS/age secrets, Ansible deploy.yml,
+  monitoring (Prometheus, Alertmanager, Loki, Grafana, Alloy), or Docker
+  services (nginx / Nginx Proxy Manager, homepage, cloudflare-ddns, jellyfin,
+  radarr, sonarr, bazarr, prowlarr, nzbget, recyclarr, valheim, frigate).
+  Ensures agents follow the GitOps workflow, use zero-stdout secret access, and
+  deploy, validate, and commit safely.
 ---
 
 # Homelab Operations & GitOps Workflow
@@ -36,11 +37,9 @@ mode `600`, strictly outside the repo).
 
 - **SSH via host aliases first**: Use `~/.ssh/config` host aliases (`chlorine`,
   `fluorine`, `titanium`, `caffeine`) so LAN IPs are rarely needed.
-- **Inspect keys without printing values** (`keys` needs no decryption;
-  `exists` checks in memory with zero stdout and requires the `age` key):
+- **List keys without decrypting**:
   ```bash
   ~/homelab/scripts/secret keys
-  ~/homelab/scripts/secret exists <dot.path>
   ```
 - **Non-credential network/host lookups**: Use `get-ns` (allowlisted strictly
   to `network`, `hosts`, and `hosts.<name>`):
@@ -52,7 +51,7 @@ mode `600`, strictly outside the repo).
 - **Authenticated commands without stdout leakage**: Use `exec` to inject
   decrypted secrets directly into the child process environment:
   ```bash
-  ~/homelab/scripts/secret exec --env VAR=dot.path [...] -- <cmd ...>
+  ~/homelab/scripts/secret exec -e VAR=dot.path [...] -- <cmd ...>
   ```
 - **Rotate or add secrets via stdin only** (never pass secret values in argv):
   ```bash
@@ -60,8 +59,7 @@ mode `600`, strictly outside the repo).
   ```
 - **Strict prohibitions**:
   - **Never** print raw credentials, API keys, webhooks, or private keys to
-    stdout, chat, or logs (`scripts/secret get` is restricted to interactive
-    human debugging only; `scripts/secret edit` is for human editing).
+    stdout, chat, or logs (for manual human editing, run `sops secrets.sops.yaml`).
   - **Never** store raw secrets in plaintext repository files, commit messages,
     or local operational logs.
 
@@ -69,12 +67,12 @@ mode `600`, strictly outside the repo).
 
 - **Declarative configs** (Docker Compose stacks, env-native static configs,
   Prometheus/Alertmanager/Loki/Grafana/Alloy rules and configs, Recyclarr,
-  Homepage, Frigate, Valheim, `deploy-manifest.yaml`, `scripts/`):
+  Homepage, Frigate, Valheim, `deploy.yml`, `inventory.yml`, `scripts/`):
   - Always edit inside `~/homelab/` first — never edit only the live deployed
     copy and let Git drift.
   - Keep all configs **env-native** (no `.tmpl` config files or render scripts;
     only mode-`600` runtime `.env` / `/etc/alloy/alloy.env` files are rendered
-    outside the repo by `deploy.py`).
+    outside the repo by Ansible `deploy.yml` with `no_log: true`).
   - Keep all container images **pinned** to exact SemVer, commit, or digest tags
     (never `:latest` or `:stable`).
 - **Out-of-band state** (TP-Link router LuCI port forwards / DHCP reservations,
@@ -82,21 +80,24 @@ mode `600`, strictly outside the repo).
   - Apply the change live -> update `~/homelab/topology.yaml` and/or
     `~/homelab/secrets.sops.yaml` immediately -> commit and push.
 
-## 4. Test, Validate, Deploy & Verify
+## 4. Test, Diff, Deploy & Verify
 
 1. **Run unit tests** whenever modifying anything under `~/homelab/scripts/`:
    ```bash
    cd ~/homelab && python3 -m unittest discover -s tests
    ```
-2. **Check drift, validate in `tmpfs`, and deploy** using `scripts/deploy.py`:
+2. **Check drift and deploy** using Ansible (`deploy.yml` + `community.sops`):
    ```bash
-   ~/homelab/scripts/deploy.py --host <host> --check
-   ~/homelab/scripts/deploy.py --host <host> --validate --strict
-   ~/homelab/scripts/deploy.py --host <host> --apply
+   cd ~/homelab
+   ansible-playbook deploy.yml --limit <host> --check --diff
+   ansible-playbook deploy.yml --limit <host>
    ```
-   - Pass `--service <svc>` to narrow scope or `--host all` for fleet-wide runs.
-   - `deploy.py` guards `fluorine` Valheim restarts if active players > 0 unless
-     `--force` is passed.
+   - Omit `--limit` for fleet-wide runs, or pass `--tags <svc>` (e.g.
+     `monitoring`, `system`, `arr`, `valheim`, `nvr`) to narrow scope.
+   - `deploy.yml` guards `fluorine` Valheim restarts if active players > 0
+     unless `-e force=true` is passed.
+   - For `caffeine`'s interactive-sudo system file (`/etc/modprobe.d/disable-uas.conf`),
+     run `ansible-playbook deploy.yml --limit caffeine --tags caffeine-system -K`.
 3. **Verify live health** before committing or closing out:
    - Confirm `24/24` Prometheus targets `UP`, only `Watchdog` active in
      Alertmanager, and affected services (Jellyfin, Valheim, Frigate, tailnet
@@ -104,11 +105,11 @@ mode `600`, strictly outside the repo).
 4. **Rollback if live verification fails**:
    - Uncommitted change:
      ```bash
-     cd ~/homelab && git checkout -- <path> && ./scripts/deploy.py --host <host> --apply
+     cd ~/homelab && git checkout -- <path> && ansible-playbook deploy.yml --limit <host>
      ```
    - Already-committed config change:
      ```bash
-     cd ~/homelab && git revert <sha> && ./scripts/deploy.py --host <host> --apply && git push origin main
+     cd ~/homelab && git revert <sha> && ansible-playbook deploy.yml --limit <host> && git push origin main
      ```
      *(Never blindly `git revert` a commit that rotated an external credential —
      revert only the config file hunks or rotate forward.)*

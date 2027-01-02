@@ -56,6 +56,17 @@ tooling:
       pre_push: "gitleaks git --log-opts='<remote>..<local>' --redact --no-banner --platform github"
       full_repo: "gitleaks git --redact --no-banner"
       working_tree: "gitleaks dir --redact --no-banner"
+  ansible:
+    version: "13.1.0+dfsg-1ubuntu1 (ansible-core 2.20.1)"
+    source: ubuntu_apt
+    apt_package: "ansible=13.1.0+dfsg-1ubuntu1"
+    collections:
+      - "community.sops (2.2.7, bundled in Ubuntu ansible package)"
+    playbook: deploy.yml
+    inventory: inventory.yml
+    notes: >
+      Installed on boron control plane only; remote hosts require only Python + SSH.
+      Decrypts secrets.sops.yaml in memory via community.sops.load_vars (no_log: true).
 
 router:
   ip:
@@ -267,7 +278,7 @@ ssh:
 monitoring:
   host: boron
   compose_dir: ~/monitoring
-  env_file: ~/monitoring/.env # mode 0600, generated outside repo by deploy.py
+  env_file: ~/monitoring/.env # mode 0600, generated outside repo by Ansible deploy.yml
   urls:
     grafana: "http://boron:3001/"
     prometheus: "http://boron:9090/"

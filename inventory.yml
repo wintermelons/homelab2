@@ -1,0 +1,22 @@
+all:
+  vars:
+    secrets: "{{ ansible_facts.secrets }}"
+  hosts:
+    boron:
+      ansible_connection: local
+    chlorine: {}
+    fluorine: {}
+    titanium: {}
+    caffeine: {}
+
+  children:
+    monitored:
+      hosts:
+        boron:
+          alloy_config: common/alloy/config-docker.alloy
+        chlorine:
+          alloy_config: common/alloy/config-docker.alloy
+        fluorine:
+          alloy_config: common/alloy/config-docker.alloy
+        titanium:
+          alloy_config: common/alloy/config-host.alloy

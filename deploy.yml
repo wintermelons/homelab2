@@ -1,0 +1,695 @@
+---
+# Declarative homelab fleet deployment (Ansible + SOPS).
+#
+# Common commands:
+#   ansible-playbook deploy.yml --check --diff                  # Fleet drift check
+#   ansible-playbook deploy.yml --limit boron --tags monitoring # Single host/service
+#   ansible-playbook deploy.yml --limit fluorine -e force=true  # Override Valheim guard
+#   ansible-playbook deploy.yml --limit caffeine --tags caffeine-system -K
+
+- name: Load encrypted SOPS vault
+  hosts: all
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Decrypt secrets.sops.yaml in memory
+      community.sops.load_vars:
+        file: "{{ playbook_dir }}/secrets.sops.yaml"
+        name: secrets
+        expressions: ignore
+      no_log: true
+
+# ---------------------------------------------------------------------------
+# Shared host monitoring & logging agents (boron, chlorine, fluorine, titanium)
+# ---------------------------------------------------------------------------
+- name: Deploy shared system monitoring & logging agents
+  hosts: monitored
+  gather_facts: false
+  become: true
+  tags: [system]
+  tasks:
+    - name: Ensure alloy systemd drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/alloy.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Render /etc/alloy/alloy.env
+      ansible.builtin.copy:
+        dest: /etc/alloy/alloy.env
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          LOKI_URL=http://{{ secrets.hosts.boron.lan_ip }}:3100/loki/api/v1/push
+      no_log: true
+      notify: Restart alloy
+
+    - name: Sync /etc/alloy/config.alloy
+      ansible.builtin.copy:
+        src: "{{ alloy_config }}"
+        dest: /etc/alloy/config.alloy
+        owner: root
+        group: root
+        mode: "0644"
+        validate: "HOSTNAME={{ inventory_hostname }} LOKI_URL=http://127.0.0.1:3100/loki/api/v1/push alloy validate %s"
+      notify: Reload alloy
+
+    - name: Sync alloy systemd env drop-in
+      ansible.builtin.copy:
+        src: common/systemd/alloy-env.conf
+        dest: /etc/systemd/system/alloy.service.d/env.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart alloy
+
+    - name: Sync prometheus-node-exporter defaults
+      ansible.builtin.copy:
+        src: common/systemd/prometheus-node-exporter.default
+        dest: /etc/default/prometheus-node-exporter
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart node-exporter
+
+    - name: Sync node-textfile-collector systemd units
+      ansible.builtin.copy:
+        src: "common/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - node-textfile-collector.service
+        - node-textfile-collector.timer
+      notify: Restart node-textfile-collector
+
+    - name: Sync collect-node-textfiles.py
+      ansible.builtin.copy:
+        src: common/systemd/collect-node-textfiles.py
+        dest: /usr/local/bin/collect-node-textfiles.py
+        owner: root
+        group: root
+        mode: "0755"
+
+  handlers:
+    - name: Restart alloy
+      ansible.builtin.systemd_service:
+        name: alloy
+        state: restarted
+        daemon_reload: true
+
+    - name: Reload alloy
+      ansible.builtin.systemd_service:
+        name: alloy
+        state: reloaded
+
+    - name: Restart node-exporter
+      ansible.builtin.systemd_service:
+        name: prometheus-node-exporter
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart node-textfile-collector
+      ansible.builtin.systemd_service:
+        name: node-textfile-collector.timer
+        state: restarted
+        daemon_reload: true
+
+# ---------------------------------------------------------------------------
+# boron: Ingress, Dashboard, DDNS, Monitoring Stack, Host Tuning
+# ---------------------------------------------------------------------------
+- name: Deploy boron
+  hosts: boron
+  gather_facts: false
+  tasks:
+    - name: Sync ~/common.yml
+      ansible.builtin.copy:
+        src: common/docker/common.yml
+        dest: ~/common.yml
+        mode: "0644"
+      tags: [common, cloudflare-ddns, homepage, nginx]
+
+    # --- cloudflare-ddns ---
+    - name: Sync cloudflare-ddns .env
+      ansible.builtin.copy:
+        dest: ~/cloudflare-ddns/.env
+        mode: "0600"
+        content: |
+          CLOUDFLARE_API_TOKEN={{ secrets.cloudflare.api_token }}
+          DOMAINS=homelab.{{ secrets.network.domain }}
+      no_log: true
+      notify: Up cloudflare-ddns
+      tags: [cloudflare-ddns]
+
+    - name: Sync cloudflare-ddns compose
+      ansible.builtin.copy:
+        src: hosts/boron/cloudflare-ddns/docker-compose.yml
+        dest: ~/cloudflare-ddns/docker-compose.yml
+        mode: "0644"
+      notify: Up cloudflare-ddns
+      tags: [cloudflare-ddns]
+
+    # --- homepage ---
+    - name: Sync homepage .env
+      ansible.builtin.copy:
+        dest: ~/homepage/.env
+        mode: "0600"
+        content: |
+          HOMEPAGE_ALLOWED_HOSTS=boron.{{ secrets.network.tailnet_domain }},boron.{{ secrets.network.tailnet_domain }}:3000,boron:3000,{{ secrets.hosts.boron.lan_ip }}:3000,localhost:3000,127.0.0.1:3000
+          HOMEPAGE_VAR_BORON_IP={{ secrets.hosts.boron.lan_ip }}
+          HOMEPAGE_VAR_CHLORINE_IP={{ secrets.hosts.chlorine.lan_ip }}
+          HOMEPAGE_VAR_FLUORINE_IP={{ secrets.hosts.fluorine.lan_ip }}
+          HOMEPAGE_VAR_DOMAIN={{ secrets.network.domain }}
+      no_log: true
+      notify: Up homepage
+      tags: [homepage]
+
+    - name: Sync homepage compose
+      ansible.builtin.copy:
+        src: hosts/boron/homepage/docker-compose.yml
+        dest: ~/homepage/docker-compose.yml
+        mode: "0644"
+      notify: Up homepage
+      tags: [homepage]
+
+    - name: Sync homepage static config files
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "~/homepage/config/{{ item | basename }}"
+        mode: "0644"
+      with_fileglob:
+        - hosts/boron/homepage/config/*.yaml
+      tags: [homepage]
+
+    # --- nginx ---
+    - name: Sync nginx .env
+      ansible.builtin.copy:
+        dest: ~/nginx/.env
+        mode: "0600"
+        content: |
+          BORON_IP={{ secrets.hosts.boron.lan_ip }}
+      no_log: true
+      notify: Up nginx
+      tags: [nginx]
+
+    - name: Sync nginx compose
+      ansible.builtin.copy:
+        src: hosts/boron/nginx/docker-compose.yml
+        dest: ~/nginx/docker-compose.yml
+        mode: "0644"
+      notify: Up nginx
+      tags: [nginx]
+
+    # --- monitoring ---
+    - name: Sync boron monitoring .env
+      ansible.builtin.copy:
+        dest: ~/monitoring/.env
+        mode: "0600"
+        content: |
+          BORON_IP={{ secrets.hosts.boron.lan_ip }}
+          CHLORINE_IP={{ secrets.hosts.chlorine.lan_ip }}
+          FLUORINE_IP={{ secrets.hosts.fluorine.lan_ip }}
+          TITANIUM_IP={{ secrets.hosts.titanium.lan_ip }}
+          CAFFEINE_IP={{ secrets.hosts.caffeine.lan_ip }}
+          GATEWAY_IP={{ secrets.network.gateway_ip }}
+          DOMAIN={{ secrets.network.domain }}
+          GRAFANA_ADMIN_USER=admin
+          GRAFANA_ADMIN_PASSWORD={{ secrets.monitoring.grafana_admin_password }}
+          GRAFANA_ANONYMOUS_ENABLED=true
+          DISCORD_ALERTS_WEBHOOK={{ secrets.monitoring.discord_alerts_webhook }}
+          HEALTHCHECKS_WATCHDOG_URL={{ secrets.monitoring.healthchecks_watchdog_url }}
+      no_log: true
+      notify:
+        - Up boron monitoring
+        - Force-recreate prometheus and alertmanager
+      tags: [monitoring]
+
+    - name: Sync boron monitoring compose
+      ansible.builtin.copy:
+        src: hosts/boron/monitoring/docker-compose.yml
+        dest: ~/monitoring/docker-compose.yml
+        mode: "0644"
+      notify: Up boron monitoring
+      tags: [monitoring]
+
+    - name: Sync subscriptions.json
+      ansible.builtin.copy:
+        src: hosts/boron/monitoring/subscriptions.json
+        dest: ~/monitoring/subscriptions.json
+        mode: "0644"
+      tags: [monitoring]
+
+    - name: Sync Prometheus config
+      ansible.builtin.copy:
+        src: hosts/boron/monitoring/prometheus/prometheus.yml
+        dest: ~/monitoring/prometheus/prometheus.yml
+        mode: "0644"
+      notify: Reload prometheus
+      tags: [monitoring]
+
+    - name: Sync Prometheus alert rules
+      ansible.posix.synchronize:
+        src: hosts/boron/monitoring/prometheus/rules/
+        dest: ~/monitoring/prometheus/rules/
+        delete: true
+        checksum: true
+        times: false
+        rsync_opts: ["--chmod=F644"]
+      notify: Reload prometheus
+      tags: [monitoring]
+
+    - name: Sync Alertmanager config
+      ansible.builtin.copy:
+        src: hosts/boron/monitoring/alertmanager/alertmanager.yml
+        dest: ~/monitoring/alertmanager/alertmanager.yml
+        mode: "0644"
+      notify: Reload alertmanager
+      tags: [monitoring]
+
+    - name: Sync Blackbox config
+      ansible.builtin.copy:
+        src: hosts/boron/monitoring/blackbox/blackbox.yml
+        dest: ~/monitoring/blackbox/blackbox.yml
+        mode: "0644"
+      notify: Restart blackbox-exporter
+      tags: [monitoring]
+
+    - name: Sync JSON-exporter config
+      ansible.builtin.copy:
+        src: hosts/boron/monitoring/json-exporter/config.yml
+        dest: ~/monitoring/json-exporter/config.yml
+        mode: "0644"
+      notify: Restart json-exporter
+      tags: [monitoring]
+
+    - name: Sync Loki config
+      ansible.builtin.copy:
+        src: hosts/boron/monitoring/loki/loki-config.yaml
+        dest: ~/monitoring/loki/loki-config.yaml
+        mode: "0644"
+      notify: Restart loki
+      tags: [monitoring]
+
+    - name: Sync Grafana provisioning configs
+      ansible.builtin.copy:
+        src: "hosts/boron/monitoring/grafana/provisioning/{{ item }}"
+        dest: "~/monitoring/grafana/provisioning/{{ item }}"
+        mode: "0644"
+      loop:
+        - datasources/datasources.yml
+        - dashboards/dashboards.yml
+      notify: Restart grafana
+      tags: [monitoring]
+
+    - name: Sync Loki rules
+      ansible.posix.synchronize:
+        src: hosts/boron/monitoring/loki/rules/fake/
+        dest: ~/monitoring/loki/rules/fake/
+        delete: true
+        checksum: true
+        times: false
+        rsync_opts: ["--chmod=F644"]
+      notify: Restart loki
+      tags: [monitoring]
+
+    - name: Sync Grafana dashboard JSONs
+      ansible.posix.synchronize:
+        src: hosts/boron/monitoring/grafana/provisioning/dashboards/json/
+        dest: ~/monitoring/grafana/provisioning/dashboards/json/
+        delete: true
+        checksum: true
+        times: false
+        rsync_opts: ["--chmod=F644"]
+      tags: [monitoring]
+
+    # --- boron-specific system configs ---
+    - name: Sync /etc/docker/daemon.json
+      become: true
+      ansible.builtin.copy:
+        src: hosts/boron/system/docker-daemon.json
+        dest: /etc/docker/daemon.json
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload docker
+      tags: [system]
+
+    - name: Sync /etc/sysctl.d/99-tailscale.conf
+      become: true
+      ansible.builtin.copy:
+        src: hosts/boron/system/99-tailscale.conf
+        dest: /etc/sysctl.d/99-tailscale.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Apply tailscale sysctl
+      tags: [system]
+
+  handlers:
+    - name: Up cloudflare-ddns
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/cloudflare-ddns }
+      changed_when: true
+
+    - name: Up homepage
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/homepage }
+      changed_when: true
+
+    - name: Up nginx
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/nginx }
+      changed_when: true
+
+    - name: Up boron monitoring
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/monitoring }
+      changed_when: true
+
+    - name: Force-recreate prometheus and alertmanager
+      ansible.builtin.command: docker compose up -d --no-deps --force-recreate alertmanager prometheus
+      args: { chdir: ~/monitoring }
+      changed_when: true
+
+    - name: Reload prometheus
+      ansible.builtin.shell: |
+        set -euo pipefail
+        docker exec prometheus promtool check config /etc/prometheus/prometheus.yml
+        curl -fsS -X POST http://127.0.0.1:9090/-/reload
+      args: { executable: /bin/bash }
+      changed_when: true
+
+    - name: Reload alertmanager
+      ansible.builtin.shell: |
+        set -euo pipefail
+        docker exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
+        curl -fsS -X POST http://127.0.0.1:9093/-/reload
+      args: { executable: /bin/bash }
+      changed_when: true
+
+    - name: Restart blackbox-exporter
+      ansible.builtin.command: docker compose restart blackbox-exporter
+      args: { chdir: ~/monitoring }
+      changed_when: true
+
+    - name: Restart json-exporter
+      ansible.builtin.command: docker compose restart json-exporter
+      args: { chdir: ~/monitoring }
+      changed_when: true
+
+    - name: Restart loki
+      ansible.builtin.command: docker compose restart loki
+      args: { chdir: ~/monitoring }
+      changed_when: true
+
+    - name: Restart grafana
+      ansible.builtin.command: docker compose restart grafana
+      args: { chdir: ~/monitoring }
+      changed_when: true
+
+    - name: Reload docker
+      become: true
+      ansible.builtin.systemd_service:
+        name: docker
+        state: reloaded
+
+    - name: Apply tailscale sysctl
+      become: true
+      ansible.builtin.command: sysctl -p /etc/sysctl.d/99-tailscale.conf
+      changed_when: true
+
+# ---------------------------------------------------------------------------
+# chlorine: Media (*arr, Jellyfin, Exporters)
+# ---------------------------------------------------------------------------
+- name: Deploy chlorine
+  hosts: chlorine
+  gather_facts: false
+  tasks:
+    - name: Sync ~/common.yml
+      ansible.builtin.copy:
+        src: common/docker/common.yml
+        dest: ~/common.yml
+        mode: "0644"
+      tags: [common, arr]
+
+    # --- arr ---
+    - name: Sync arr .env
+      ansible.builtin.copy:
+        dest: ~/arr/.env
+        mode: "0600"
+        content: |
+          RADARR_API_KEY={{ secrets.media.radarr_api_key }}
+          SONARR_API_KEY={{ secrets.media.sonarr_api_key }}
+      no_log: true
+      notify: Up recyclarr
+      tags: [arr]
+
+    - name: Sync arr compose
+      ansible.builtin.copy:
+        src: hosts/chlorine/arr/docker-compose.yml
+        dest: ~/arr/docker-compose.yml
+        mode: "0644"
+      notify: Up arr
+      tags: [arr]
+
+    - name: Sync recyclarr configs
+      ansible.builtin.copy:
+        src: "hosts/chlorine/arr/recyclarr/{{ item }}"
+        dest: "~/arr/recyclarr/{{ item }}"
+        mode: "0644"
+      loop:
+        - recyclarr.yml
+        - settings.yml
+      notify: Restart recyclarr
+      tags: [arr]
+
+    # --- jellyfin ---
+    - name: Sync jellyfin compose
+      ansible.builtin.copy:
+        src: hosts/chlorine/jellyfin/docker-compose.yml
+        dest: ~/jellyfin/docker-compose.yml
+        mode: "0644"
+      notify: Up jellyfin
+      tags: [jellyfin]
+
+    # --- monitoring exporters ---
+    - name: Sync chlorine monitoring .env
+      ansible.builtin.copy:
+        dest: ~/monitoring/.env
+        mode: "0600"
+        content: |
+          CHLORINE_IP={{ secrets.hosts.chlorine.lan_ip }}
+          RADARR_API_KEY={{ secrets.media.radarr_api_key }}
+          SONARR_API_KEY={{ secrets.media.sonarr_api_key }}
+          PROWLARR_API_KEY={{ secrets.media.prowlarr_api_key }}
+          BAZARR_API_KEY={{ secrets.media.bazarr_api_key }}
+          NZBGET_USERNAME={{ secrets.media.nzbget_control_user }}
+          NZBGET_PASSWORD={{ secrets.media.nzbget_control_pass }}
+          JELLYFIN_API_KEY={{ secrets.media.jellyfin_exporter_api_key }}
+      no_log: true
+      notify: Up chlorine monitoring
+      tags: [monitoring]
+
+    - name: Sync chlorine monitoring compose
+      ansible.builtin.copy:
+        src: hosts/chlorine/monitoring/docker-compose.yml
+        dest: ~/monitoring/docker-compose.yml
+        mode: "0644"
+      notify: Up chlorine monitoring
+      tags: [monitoring]
+
+  handlers:
+    - name: Up arr
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/arr }
+      changed_when: true
+
+    - name: Up recyclarr
+      ansible.builtin.command: docker compose up -d --no-deps recyclarr
+      args: { chdir: ~/arr }
+      changed_when: true
+
+    - name: Restart recyclarr
+      ansible.builtin.command: docker compose restart recyclarr
+      args: { chdir: ~/arr }
+      changed_when: true
+
+    - name: Up jellyfin
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/jellyfin }
+      changed_when: true
+
+    - name: Up chlorine monitoring
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/monitoring }
+      changed_when: true
+
+# ---------------------------------------------------------------------------
+# fluorine: Valheim (with active-player guard) & cAdvisor
+# ---------------------------------------------------------------------------
+- name: Deploy fluorine
+  hosts: fluorine
+  gather_facts: false
+  tasks:
+    - name: Sync valheim .env
+      ansible.builtin.copy:
+        dest: ~/valheim/.env
+        mode: "0600"
+        content: |
+          SERVER_NAME={{ secrets.valheim.server_name }}
+          WORLD_NAME={{ secrets.valheim.world_name }}
+          SERVER_PASS={{ secrets.valheim.server_pass }}
+      no_log: true
+      notify:
+        - Check Valheim active players
+        - Up valheim
+      tags: [valheim]
+
+    - name: Sync valheim compose
+      ansible.builtin.copy:
+        src: hosts/fluorine/valheim/docker-compose.yml
+        dest: ~/valheim/docker-compose.yml
+        mode: "0644"
+      notify:
+        - Check Valheim active players
+        - Up valheim
+      tags: [valheim]
+
+    - name: Sync valheim mod installer
+      ansible.builtin.copy:
+        src: hosts/fluorine/valheim/install-mods.py
+        dest: ~/valheim/install-mods.py
+        mode: "0755"
+      tags: [valheim]
+
+    - name: Sync BepInEx server-side mod configs
+      become: true
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "~david/valheim/config/bepinex/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      with_fileglob:
+        - hosts/fluorine/valheim/bepinex/*.cfg
+      notify:
+        - Check Valheim active players
+        - Restart valheim
+      tags: [valheim]
+
+    - name: Sync fluorine monitoring compose
+      ansible.builtin.copy:
+        src: hosts/fluorine/monitoring/docker-compose.yml
+        dest: ~/monitoring/docker-compose.yml
+        mode: "0644"
+      notify: Up fluorine monitoring
+      tags: [monitoring]
+
+  handlers:
+    - name: Check Valheim active players
+      ansible.builtin.uri:
+        url: "http://{{ secrets.hosts.fluorine.lan_ip }}:8080/status.json"
+        return_content: true
+        timeout: 5
+      delegate_to: localhost
+      register: valheim_status
+      no_log: true
+      when: not (force | default(false) | bool)
+
+    - name: Abort if Valheim players are online
+      ansible.builtin.assert:
+        that:
+          - (valheim_status.json.player_count | int) == 0
+        fail_msg: "Aborting Valheim restart: {{ valheim_status.json.player_count }} player(s) online (pass -e force=true to override)"
+      listen: Check Valheim active players
+      when: not (force | default(false) | bool)
+
+    - name: Up valheim
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/valheim }
+      changed_when: true
+
+    - name: Restart valheim
+      ansible.builtin.command: docker compose restart valheim
+      args: { chdir: ~/valheim }
+      changed_when: true
+
+    - name: Up fluorine monitoring
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/monitoring }
+      changed_when: true
+
+# ---------------------------------------------------------------------------
+# caffeine: NVR (Frigate) & optional interactive-sudo system config
+# ---------------------------------------------------------------------------
+- name: Deploy caffeine
+  hosts: caffeine
+  gather_facts: false
+  tasks:
+    - name: Sync Frigate .env
+      ansible.builtin.copy:
+        dest: ~/nvr/.env
+        mode: "0600"
+        content: |
+          FRIGATE_GENAI_API_KEY={{ secrets.frigate.genai_api_key }}
+          FRIGATE_CAM_POE_1_IP={{ secrets.frigate.cam_poe_1_ip }}
+          FRIGATE_CAM_POE_2_IP={{ secrets.frigate.cam_poe_2_ip }}
+          FRIGATE_CAM_POE_3_IP={{ secrets.frigate.cam_poe_3_ip }}
+          FRIGATE_CAM_POE_USER=admin
+          FRIGATE_CAM_POE_PASS={{ secrets.frigate.cam_poe_pass }}
+          FRIGATE_CAM_LAN_1_IP={{ secrets.frigate.cam_lan_1_ip }}
+          FRIGATE_CAM_LAN_1_USER=frigate
+          FRIGATE_CAM_LAN_1_PASS={{ secrets.frigate.cam_lan_1_pass }}
+          FRIGATE_CAM_LAN_2_IP={{ secrets.frigate.cam_lan_2_ip }}
+          FRIGATE_CAM_LAN_2_RTSP_USER=admin
+          FRIGATE_CAM_LAN_2_ONVIF_USER=onvif
+          FRIGATE_CAM_LAN_2_PASS={{ secrets.frigate.cam_lan_2_pass }}
+      no_log: true
+      notify: Up frigate
+      tags: [nvr]
+
+    - name: Sync Frigate compose
+      ansible.builtin.copy:
+        src: hosts/caffeine/nvr/docker-compose.yml
+        dest: ~/nvr/docker-compose.yml
+        mode: "0644"
+      notify: Up frigate
+      tags: [nvr]
+
+    - name: Sync Frigate config.yaml
+      ansible.builtin.copy:
+        src: hosts/caffeine/nvr/config.yaml
+        dest: /mnt/nvr_cache/config/config.yaml
+        mode: "0644"
+      notify: Restart frigate
+      tags: [nvr]
+
+    - name: Sync /etc/modprobe.d/disable-uas.conf (run with --tags caffeine-system -K)
+      become: true
+      ansible.builtin.copy:
+        src: hosts/caffeine/system/disable-uas.conf
+        dest: /etc/modprobe.d/disable-uas.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Warn caffeine manual reboot
+      tags: [never, caffeine-system]
+
+  handlers:
+    - name: Up frigate
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args: { chdir: ~/nvr }
+      changed_when: true
+
+    - name: Restart frigate
+      ansible.builtin.command: docker compose restart frigate
+      args: { chdir: ~/nvr }
+      changed_when: true
+
+    - name: Warn caffeine manual reboot
+      ansible.builtin.debug:
+        msg: "ACTION REQUIRED on caffeine: run 'sudo update-initramfs -u' and reboot."
