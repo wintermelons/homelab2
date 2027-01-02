@@ -27,8 +27,9 @@ Declarative GitOps repository for a multi-host Linux homelab, combining **public
 ├── AGENTS.md               # Repository-level GitOps invariants for coding agents
 ├── ansible.cfg             # Ansible defaults & SSH pipelining config
 ├── common/                 # Shared Docker Compose defaults, Alloy configs, and systemd units
-├── deploy.yml              # Ansible fleet deployment playbook (SOPS + targeted handlers)
+├── deploy.yml              # Ansible fleet deployment playbook (SOPS + targeted handlers + --tags verify)
 ├── docs/                   # Public architecture HLDs
+├── e2e-drill.yml           # Opt-in downtime drill: wipe & regenerate all env files + cold-relaunch & verify
 ├── hosts/                  # Per-host Compose stacks, configs, and host notes (see topology.yaml)
 ├── inventory.yml           # Ansible fleet inventory (uses ~/.ssh/config host aliases; zero IPs)
 ├── scripts/                # secret (minimal SOPS wrapper), check-leaks.py
@@ -63,6 +64,7 @@ sops secrets.sops.yaml                                      # Interactive SOPS e
 ansible-playbook deploy.yml --check --diff                  # Fleet-wide read-only drift check
 ansible-playbook deploy.yml --limit boron --tags monitoring # Apply a single host/service
 ansible-playbook deploy.yml --tags verify                   # Validate configs + live fleet health
+ansible-playbook e2e-drill.yml -e confirm_downtime=true     # Full env-wipe + cold-relaunch E2E drill (brief downtime)
 ansible-playbook deploy.yml --limit fluorine -e force=true  # Override Valheim active-player guard
 ansible-playbook deploy.yml --limit caffeine --tags caffeine-system -K  # Interactive sudo target
 ```

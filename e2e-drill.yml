@@ -1,0 +1,289 @@
+---
+# Full-cycle E2E drill (causes brief planned service downtime!).
+#
+# Proves end-to-end that:
+#   1. Deleting every .env & /etc/alloy/alloy.env across all 5 hosts and running
+#      the real deploy.yml regenerates every file byte-for-byte identically (SHA-256 + 0600).
+#   2. Every .env-consuming container and Alloy daemon cold-launches cleanly from
+#      the freshly regenerated env files and passes live fleet health checks.
+#
+# Usage:
+#   ansible-playbook e2e-drill.yml -e confirm_downtime=true
+#   ansible-playbook e2e-drill.yml -e confirm_downtime=true -e force=true  # override Valheim guard
+
+- name: "E2E Drill [1/4]: Safety gates, snapshot checksums, and wipe env files"
+  hosts: all
+  gather_facts: false
+  vars:
+    host_env_files:
+      boron:
+        - { path: ~/cloudflare-ddns/.env, sudo: false }
+        - { path: ~/homepage/.env, sudo: false }
+        - { path: ~/nginx/.env, sudo: false }
+        - { path: ~/monitoring/.env, sudo: false }
+        - { path: /etc/alloy/alloy.env, sudo: true }
+      chlorine:
+        - { path: ~/arr/.env, sudo: false }
+        - { path: ~/monitoring/.env, sudo: false }
+        - { path: /etc/alloy/alloy.env, sudo: true }
+      fluorine:
+        - { path: ~/valheim/.env, sudo: false }
+        - { path: /etc/alloy/alloy.env, sudo: true }
+      titanium:
+        - { path: /etc/alloy/alloy.env, sudo: true }
+      caffeine:
+        - { path: ~/nvr/.env, sudo: false }
+    host_env_containers:
+      boron:
+        - cloudflare-ddns
+        - homepage
+        - nginx
+        - prometheus
+        - alertmanager
+        - grafana
+        - blackbox-exporter
+        - json-exporter
+      chlorine:
+        - recyclarr
+        - exportarr-radarr
+        - exportarr-sonarr
+        - exportarr-prowlarr
+        - exportarr-bazarr
+        - nzbget-exporter
+        - jellyfin-exporter
+      fluorine:
+        - valheim
+      titanium: []
+      caffeine:
+        - frigate
+  tasks:
+    - name: Require explicit downtime confirmation
+      ansible.builtin.assert:
+        that: confirm_downtime | default(false) | bool
+        fail_msg: "Refusing to run downtime drill without -e confirm_downtime=true"
+      run_once: true
+
+    - name: Decrypt secrets.sops.yaml for pre-flight Valheim player check
+      community.sops.load_vars:
+        file: "{{ playbook_dir }}/secrets.sops.yaml"
+        name: secrets
+        expressions: ignore
+      no_log: true
+      run_once: true
+
+    - name: Check Valheim active players before starting drill
+      ansible.builtin.uri:
+        url: "http://{{ secrets.hosts.fluorine.lan_ip }}:8080/status.json"
+        return_content: true
+        timeout: 5
+      delegate_to: localhost
+      register: drill_valheim_pre
+      no_log: true
+      run_once: true
+      when:
+        - "'fluorine' in ansible_play_hosts"
+        - not (force | default(false) | bool)
+
+    - name: Abort drill if Valheim players are online
+      ansible.builtin.assert:
+        that: ((drill_valheim_pre.content | from_json).player_count | int) == 0
+        fail_msg: "Aborting drill: {{ (drill_valheim_pre.content | from_json).player_count }} Valheim player(s) online (pass -e force=true to override)"
+      run_once: true
+      when:
+        - "'fluorine' in ansible_play_hosts"
+        - not (force | default(false) | bool)
+
+    - name: Snapshot SHA-256 checksum & mode of every live env file (zero secret output)
+      become: "{{ item.sudo }}"
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        checksum_algorithm: sha256
+      loop: "{{ host_env_files[inventory_hostname] }}"
+      register: env_before
+
+    - name: Verify all expected env files existed before drill
+      ansible.builtin.assert:
+        that: item.stat.exists and item.stat.mode == '0600'
+        fail_msg: "Missing or wrong mode before drill: {{ item.item.path }}"
+        quiet: true
+      loop: "{{ env_before.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Record pre-drill container StartedAt timestamps
+      ansible.builtin.command: "docker inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' {{ item }}"
+      loop: "{{ host_env_containers[inventory_hostname] }}"
+      register: containers_before
+      changed_when: false
+
+    - name: Record pre-drill Alloy ActiveEnterTimestamp
+      ansible.builtin.command: systemctl show -p ActiveEnterTimestamp --value alloy
+      register: alloy_before
+      changed_when: false
+      when: "'monitored' in group_names"
+
+    - name: Wipe all live .env and /etc/alloy/alloy.env files
+      become: "{{ item.sudo }}"
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ host_env_files[inventory_hostname] }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+# ---------------------------------------------------------------------------
+# Run the real deploy.yml unmodified to regenerate all env files & run handlers
+# ---------------------------------------------------------------------------
+- name: "E2E Drill [2/4]: Run real deploy.yml to regenerate all env files"
+  ansible.builtin.import_playbook: deploy.yml
+
+# ---------------------------------------------------------------------------
+# Verify byte-for-byte env regeneration + force-relaunch all env-backed services
+# ---------------------------------------------------------------------------
+- name: "E2E Drill [3/4]: Assert exact env parity and cold-relaunch all env-backed services"
+  hosts: all
+  gather_facts: false
+  vars:
+    host_recreate_stacks:
+      boron:
+        - { dir: ~/cloudflare-ddns, services: [cloudflare-ddns] }
+        - { dir: ~/homepage, services: [homepage] }
+        - { dir: ~/nginx, services: [nginx] }
+        - { dir: ~/monitoring, services: [grafana, blackbox-exporter, json-exporter] }
+      chlorine:
+        - { dir: ~/arr, services: [recyclarr] }
+        - { dir: ~/monitoring, services: [exportarr-radarr, exportarr-sonarr, exportarr-prowlarr, exportarr-bazarr, nzbget-exporter, jellyfin-exporter] }
+      fluorine:
+        - { dir: ~/valheim, services: [valheim] }
+      titanium: []
+      caffeine:
+        - { dir: ~/nvr, services: [frigate] }
+  tasks:
+    - name: Stat regenerated env files (SHA-256 + mode)
+      become: "{{ item.item.sudo }}"
+      ansible.builtin.stat:
+        path: "{{ item.item.path }}"
+        checksum_algorithm: sha256
+      loop: "{{ env_before.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+      register: env_after
+
+    - name: Assert every env file regenerated byte-for-byte identically (SHA-256 + 0600)
+      ansible.builtin.assert:
+        that:
+          - item.1.stat.exists
+          - item.1.stat.mode == '0600'
+          - item.1.stat.checksum == item.0.stat.checksum
+        fail_msg: "Env mismatch on {{ item.0.item.path }}!"
+        success_msg: "Exact SHA-256 & 0600 match: {{ item.0.item.path }}"
+        quiet: true
+      loop: "{{ env_before.results | zip(env_after.results) | list }}"
+      loop_control:
+        label: "{{ item.0.item.path }}"
+
+    - name: Force-recreate remaining env-consuming containers from fresh .env files
+      ansible.builtin.command: "docker compose up -d --no-deps --force-recreate {{ item.services | join(' ') }}"
+      args: { chdir: "{{ item.dir }}" }
+      loop: "{{ host_recreate_stacks[inventory_hostname] }}"
+      loop_control:
+        label: "{{ item.dir }} ({{ item.services | join(', ') }})"
+      changed_when: true
+
+    - name: Verify every env-consuming container relaunched and is running
+      ansible.builtin.command: "docker inspect -f '{% raw %}{{.State.Status}}|{{.State.StartedAt}}{% endraw %}' {{ item.item }}"
+      loop: "{{ containers_before.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      register: containers_after
+      changed_when: false
+      retries: 10
+      delay: 3
+      until:
+        - containers_after.rc == 0
+        - (containers_after.stdout.split('|')[0]) == 'running'
+        - (containers_after.stdout.split('|')[1]) != item.stdout
+
+    - name: Verify Alloy restarted with fresh /etc/alloy/alloy.env and is active
+      ansible.builtin.shell: |
+        set -euo pipefail
+        state=$(systemctl is-active alloy)
+        ts=$(systemctl show -p ActiveEnterTimestamp --value alloy)
+        echo "${state}|${ts}"
+      args: { executable: /bin/bash }
+      register: alloy_after
+      changed_when: false
+      when: "'monitored' in group_names"
+      failed_when: >-
+        alloy_after.stdout.split('|')[0] != 'active' or
+        alloy_after.stdout.split('|')[1] == alloy_before.stdout
+
+- name: "E2E Drill [4/4]: Wait for fleet convergence & verify live services"
+  hosts: boron
+  gather_facts: false
+  tasks:
+    - name: Wait for Homepage, Jellyfin, and Frigate to serve HTTP 200
+      ansible.builtin.uri:
+        url: "{{ item.url }}"
+        status_code: 200
+        timeout: 5
+      loop:
+        - { name: homepage, url: "http://127.0.0.1:3000/" }
+        - { name: jellyfin, url: "http://{{ secrets.hosts.chlorine.lan_ip }}:8096/health" }
+        - { name: frigate, url: "http://{{ secrets.hosts.caffeine.lan_ip }}:8971/" }
+      register: svc_http
+      until: svc_http.status == 200
+      retries: 24
+      delay: 5
+      no_log: true
+
+    - name: Wait for Valheim to finish booting and serve valid status.json
+      ansible.builtin.uri:
+        url: "http://{{ secrets.hosts.fluorine.lan_ip }}:8080/status.json"
+        return_content: true
+        status_code: 200
+        timeout: 5
+      register: valheim_post
+      until:
+        - valheim_post.status == 200
+        - "'player_count' in (valheim_post.content | from_json)"
+      retries: 30
+      delay: 5
+      no_log: true
+
+    - name: Wait for all 24 Prometheus targets to report UP after relaunch
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9090/api/v1/targets
+        return_content: true
+      register: prom_post
+      until:
+        - (prom_post.json.data.activeTargets | length) > 0
+        - (prom_post.json.data.activeTargets | selectattr('health', 'ne', 'up') | list | length) == 0
+      retries: 24
+      delay: 5
+
+    - name: Verify Alertmanager is healthy (only Watchdog active)
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9093/api/v2/alerts
+        return_content: true
+      register: am_post
+      until: (am_post.json | map(attribute='labels.alertname') | list) == ['Watchdog']
+      retries: 12
+      delay: 5
+
+    - name: Verify cloudflare-ddns authenticated cleanly after relaunch
+      ansible.builtin.command: docker logs --tail 20 cloudflare-ddns
+      register: cf_logs
+      changed_when: false
+      failed_when: >-
+        '❌' in (cf_logs.stdout + cf_logs.stderr) or
+        'Invalid' in (cf_logs.stdout + cf_logs.stderr) or
+        'Authentication error' in (cf_logs.stdout + cf_logs.stderr)
+
+    - name: Print E2E drill summary
+      ansible.builtin.debug:
+        msg: >-
+          E2E DRILL PASSED: All 12 env files regenerated byte-for-byte (SHA-256 + 0600),
+          all 17 env-backed containers + 4 Alloy daemons cold-relaunched,
+          {{ prom_post.json.data.activeTargets | length }}/{{ prom_post.json.data.activeTargets | length }} Prometheus targets UP,
+          only Watchdog active, Homepage/Jellyfin/Frigate/Valheim HTTP 200, cloudflare-ddns healthy.
